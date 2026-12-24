@@ -50,8 +50,22 @@ def _m002_modo_examen(conn: sqlite3.Connection) -> None:
         )
 
 
+def _m003_preguntas_saltadas(conn: sqlite3.Connection) -> None:
+    """`test_preguntas.saltada`: marca las que el usuario saltó en el test."""
+    existe = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'test_preguntas'"
+    ).fetchone()
+    if existe is None:
+        return  # schema.sql la crea ya con la columna
+    if "saltada" not in _columnas(conn, "test_preguntas"):
+        conn.execute(
+            "ALTER TABLE test_preguntas ADD COLUMN saltada INTEGER NOT NULL DEFAULT 0"
+        )
+
+
 MIGRACIONES: list[Migracion] = [
     ("000_explicacion", _m000_explicacion),
     ("001_recrear_vista_estadisticas", _m001_recrear_vista_estadisticas),
     ("002_modo_examen", _m002_modo_examen),
+    ("003_preguntas_saltadas", _m003_preguntas_saltadas),
 ]

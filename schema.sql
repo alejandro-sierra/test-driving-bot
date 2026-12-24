@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS test_preguntas (
   elegida TEXT CHECK (elegida IS NULL OR elegida IN ('a','b','c')),  -- NULL = sin responder
   acierto INTEGER CHECK (acierto IS NULL OR acierto IN (0,1)),       -- NULL = sin responder
   respondida_en TEXT,
+  saltada INTEGER NOT NULL DEFAULT 0,  -- 1 = el usuario la saltó (vuelve a aparecer)
   PRIMARY KEY (test_id, posicion)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tp_unica ON test_preguntas(test_id, pregunta_id);

@@ -51,6 +51,7 @@ def test_base_nueva_registra_las_migraciones_sin_ejecutarlas(tmp_path):
         "000_explicacion",
         "001_recrear_vista_estadisticas",
         "002_modo_examen",
+        "003_preguntas_saltadas",
     }
     # segunda pasada: no hay nada pendiente
     assert inicializar(db) == []

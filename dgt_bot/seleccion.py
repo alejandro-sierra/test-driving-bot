@@ -126,25 +126,51 @@ def elegir_para_examen(
 
 
 def registrar_respuesta(
-    conn: sqlite3.Connection, pregunta_id: int, elegida: str, dia: str
+    conn: sqlite3.Connection,
+    pregunta_id: int,
+    elegida: str,
+    dia: str,
+    test_id: int | None = None,
+    *,
+    requerir_activa: bool = True,
 ) -> tuple[int, sqlite3.Row] | None:
-    """Guarda la respuesta y devuelve (acierto, pregunta); None si no existe/inactiva/ya respondida hoy."""
+    """Guarda la respuesta y devuelve (acierto, pregunta).
+
+    None si la pregunta no existe, ya está respondida en este ámbito o (si se
+    pide) está inactiva. El ámbito es **una respuesta por pregunta y test**:
+    con `test_id` se comprueba ese test; sin él, el día (camino previo al modo
+    examen). `requerir_activa=False` sirve para responder dentro de un test
+    abierto aunque la pregunta se haya desfasado después de seleccionarla.
+    """
     if elegida not in ("a", "b", "c"):
         raise ValueError("elegida debe ser a, b o c")
-    fila = conn.execute(
-        "SELECT * FROM preguntas WHERE id = ? AND activa = 1", (pregunta_id,)
-    ).fetchone()
+    if requerir_activa:
+        fila = conn.execute(
+            "SELECT * FROM preguntas WHERE id = ? AND activa = 1", (pregunta_id,)
+        ).fetchone()
+    else:
+        fila = conn.execute(
+            "SELECT * FROM preguntas WHERE id = ?", (pregunta_id,)
+        ).fetchone()
     if fila is None:
         return None
-    ya = conn.execute(
-        "SELECT 1 FROM respuestas WHERE pregunta_id = ? AND dia = ?", (pregunta_id, dia)
-    ).fetchone()
+    if test_id is not None:
+        ya = conn.execute(
+            "SELECT 1 FROM respuestas WHERE test_id = ? AND pregunta_id = ?",
+            (test_id, pregunta_id),
+        ).fetchone()
+    else:
+        ya = conn.execute(
+            "SELECT 1 FROM respuestas WHERE pregunta_id = ? AND dia = ?",
+            (pregunta_id, dia),
+        ).fetchone()
     if ya:
         return None
     acierto = 1 if elegida == fila["correcta"] else 0
     conn.execute(
-        "INSERT INTO respuestas (pregunta_id, elegida, acierto, dia) VALUES (?, ?, ?, ?)",
-        (pregunta_id, elegida, acierto, dia),
+        "INSERT INTO respuestas (pregunta_id, elegida, acierto, dia, test_id) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (pregunta_id, elegida, acierto, dia, test_id),
     )
     return acierto, fila
 
