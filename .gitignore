@@ -1,0 +1,10 @@
+data/
+.env
+images/*
+!images/.gitkeep
+credentials/*
+!credentials/.gitkeep
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
