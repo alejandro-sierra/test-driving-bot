@@ -23,9 +23,43 @@ CREATE TABLE IF NOT EXISTS respuestas (
   elegida TEXT NOT NULL CHECK (elegida IN ('a','b','c')),
   acierto INTEGER NOT NULL CHECK (acierto IN (0,1)),
   dia TEXT NOT NULL,            -- fecha local Europe/Madrid, YYYY-MM-DD
-  respondida_en TEXT NOT NULL DEFAULT (datetime('now'))
+  respondida_en TEXT NOT NULL DEFAULT (datetime('now')),
+  test_id INTEGER REFERENCES tests(id)  -- NULL en el historial previo al modo examen
 );
 CREATE INDEX IF NOT EXISTS idx_resp ON respuestas(pregunta_id, id);
+-- Una respuesta por pregunta y test. En SQLite los NULL son distintos entre sí,
+-- así que las filas antiguas (test_id = NULL) no chocan entre ellas.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_resp_test ON respuestas(test_id, pregunta_id);
+
+CREATE TABLE IF NOT EXISTS tests (
+  id INTEGER PRIMARY KEY,
+  estado TEXT NOT NULL DEFAULT 'activo' CHECK (estado IN ('activo','pausado','cerrado')),
+  creado_en TEXT NOT NULL,              -- UTC, para calcular el tiempo restante
+  cerrado_en TEXT,
+  duracion_s INTEGER NOT NULL DEFAULT 1800,
+  pausado_en TEXT,                      -- UTC de la última pausa (si está pausado)
+  pausa_total_s INTEGER NOT NULL DEFAULT 0,
+  aviso_15 INTEGER NOT NULL DEFAULT 0,  -- flags: no repetir avisos tras un reinicio
+  aviso_5 INTEGER NOT NULL DEFAULT 0,
+  aviso_1 INTEGER NOT NULL DEFAULT 0,
+  mensaje_id INTEGER,                   -- pregunta en curso (para ocultar/restaurar botones)
+  resultado TEXT CHECK (resultado IS NULL OR resultado IN ('apto','suspenso','incompleto')),
+  aciertos INTEGER,
+  fallos INTEGER,
+  sin_responder INTEGER,
+  tiempo_s INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS test_preguntas (
+  test_id INTEGER NOT NULL REFERENCES tests(id) ON DELETE CASCADE,
+  pregunta_id INTEGER NOT NULL REFERENCES preguntas(id),
+  posicion INTEGER NOT NULL,
+  elegida TEXT CHECK (elegida IS NULL OR elegida IN ('a','b','c')),  -- NULL = sin responder
+  acierto INTEGER CHECK (acierto IS NULL OR acierto IN (0,1)),       -- NULL = sin responder
+  respondida_en TEXT,
+  PRIMARY KEY (test_id, posicion)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tp_unica ON test_preguntas(test_id, pregunta_id);
 
 CREATE VIEW IF NOT EXISTS estadisticas AS
 WITH ultimo_fallo AS (

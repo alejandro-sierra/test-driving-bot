@@ -37,7 +37,21 @@ def _m001_recrear_vista_estadisticas(conn: sqlite3.Connection) -> None:
     conn.execute("DROP VIEW IF EXISTS estadisticas")
 
 
+def _m002_modo_examen(conn: sqlite3.Connection) -> None:
+    """Tablas `tests` y `test_preguntas`, y `test_id` en `respuestas`.
+
+    El esquema nuevo ya las trae; aquí solo se añade la columna a las bases
+    antiguas. Las respuestas previas quedan con test_id = NULL y su historial
+    intacto.
+    """
+    if "test_id" not in _columnas(conn, "respuestas"):
+        conn.execute(
+            "ALTER TABLE respuestas ADD COLUMN test_id INTEGER REFERENCES tests(id)"
+        )
+
+
 MIGRACIONES: list[Migracion] = [
     ("000_explicacion", _m000_explicacion),
     ("001_recrear_vista_estadisticas", _m001_recrear_vista_estadisticas),
+    ("002_modo_examen", _m002_modo_examen),
 ]

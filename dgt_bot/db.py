@@ -43,13 +43,14 @@ def _tabla_existe(conn: sqlite3.Connection, nombre: str) -> bool:
 def inicializar(db_path=DB_PATH) -> list[str]:
     """Crea el esquema y aplica las migraciones pendientes.
 
-    Devuelve las versiones aplicadas en esta ejecución (vacío si no había nada
-    pendiente o si la base es nueva: entonces se registran sin ejecutar).
+    En una base existente las migraciones corren **antes** de schema.sql: el
+    esquema asume las columnas que ellas añaden (p. ej. el índice sobre
+    respuestas.test_id) y después recrea la vista que puedan eliminar.
+    En una base nueva no se ejecuta ninguna: schema.sql ya trae el estado final.
+    Devuelve las versiones aplicadas en esta ejecución.
     """
     with conexion(db_path) as conn:
         base_nueva = not _tabla_existe(conn, "preguntas")
-        esquema = SCHEMA_PATH.read_text(encoding="utf-8")
-        conn.executescript(esquema)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations ("
             "  version TEXT PRIMARY KEY,"
@@ -79,10 +80,8 @@ def inicializar(db_path=DB_PATH) -> list[str]:
                     conn.rollback()
                     raise
                 aplicadas.append(version)
-            if aplicadas:
-                # schema.sql define vistas/objetos que las migraciones pueden
-                # haber eliminado: se vuelve a aplicar (todo es IF NOT EXISTS).
-                conn.executescript(esquema)
+
+        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     return aplicadas
 
 
