@@ -183,6 +183,99 @@ def marcar_saltada(conn: sqlite3.Connection, test_id: int, posicion: int) -> Non
     )
 
 
+# ------------------------------------------------------------ reloj y pausa
+
+AVISO_MINUTOS = (15, 5, 1)
+
+
+def pausar_test(conn: sqlite3.Connection, test_id: int) -> str | None:
+    """Congela el tiempo del test; None si se pausó, o el motivo si no."""
+    test = obtener_test(conn, test_id)
+    if test is None:
+        return "Ese test no existe."
+    if test["estado"] == "pausado":
+        return "El test ya está en pausa."
+    if test["estado"] != "activo":
+        return "El test ya está cerrado."
+    conn.execute(
+        "UPDATE tests SET estado = 'pausado', pausado_en = ?"
+        " WHERE id = ? AND estado = 'activo'",
+        (datetime.now(timezone.utc).strftime(FORMATO_UTC), test_id),
+    )
+    return None
+
+
+def reanudar_test(conn: sqlite3.Connection, test_id: int) -> str | None:
+    """Reanuda sumando la pausa al total; None si siguió, o el motivo si no."""
+    test = obtener_test(conn, test_id)
+    if test is None:
+        return "Ese test no existe."
+    if test["estado"] == "cerrado":
+        return "El test ya está cerrado."
+    if test["estado"] != "pausado":
+        return "El test no está en pausa."
+    pausado = _utc(test["pausado_en"]) if test["pausado_en"] else datetime.now(timezone.utc)
+    pausa_s = max(0, int((datetime.now(timezone.utc) - pausado).total_seconds()))
+    conn.execute(
+        "UPDATE tests SET estado = 'activo', pausado_en = NULL,"
+        " pausa_total_s = pausa_total_s + ?"
+        " WHERE id = ? AND estado = 'pausado'",
+        (pausa_s, test_id),
+    )
+    return None
+
+
+def aviso_pendiente(
+    test: sqlite3.Row, ahora: datetime | None = None
+) -> tuple[int, list[int]] | None:
+    """(minutos a anunciar, flags que toca marcar) si queda algún aviso sin enviar.
+
+    Si el bot estuvo caído y se cruzan varios umbrales de golpe se anuncia solo
+    el más urgente, pero se marcan todos: no se reenvían avisos viejos.
+    """
+    if test["estado"] != "activo":
+        return None
+    restante = restante_s(test, ahora)
+    if restante <= 0:  # vencido: lo cierra el reloj, no un aviso
+        return None
+    cruzados = [m for m in AVISO_MINUTOS if restante <= m * 60]
+    pendientes = [m for m in cruzados if not test[f"aviso_{m}"]]
+    if not pendientes:
+        return None
+    return min(pendientes), cruzados
+
+
+def marcar_avisos(conn: sqlite3.Connection, test_id: int, minutos: list[int]) -> None:
+    if not minutos:
+        return
+    sets = ", ".join(f"aviso_{m} = 1" for m in minutos)
+    conn.execute(f"UPDATE tests SET {sets} WHERE id = ?", (test_id,))
+
+
+def evaluar_reloj(
+    conn: sqlite3.Connection, ahora: datetime | None = None
+) -> tuple | None:
+    """Cierra un test vencido o devuelve el aviso que toca mandar.
+
+    Devuelve ("cerrado", test) | ("aviso", test_id, minutos) | None. Sin test o
+    con el test en pausa no hace nada (el tiempo está congelado). Es lo que
+    llama el job del reloj cada pocos segundos y también el arranque, así que
+    el tiempo sobrevive a un reinicio del bot.
+    """
+    test = test_abierto(conn)
+    if test is None or test["estado"] == "pausado":
+        return None
+    cerrado = comprobar_vencido(conn, test, ahora)
+    if cerrado is not None:
+        return ("cerrado", cerrado)
+    aviso = aviso_pendiente(test, ahora)
+    if aviso is None:
+        return None
+    minutos, cruzados = aviso
+    marcar_avisos(conn, test["id"], cruzados)
+    return ("aviso", test["id"], minutos)
+
+
 def comprobar_vencido(
     conn: sqlite3.Connection, test: sqlite3.Row, ahora: datetime | None = None
 ) -> sqlite3.Row | None:

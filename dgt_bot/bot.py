@@ -45,12 +45,16 @@ from .examen import (
     cerrar_test,
     comprobar_vencido,
     crear_test,
+    evaluar_reloj,
     marcar_saltada,
     obtener_test,
+    pausar_test,
     posiciones_pendientes,
     posiciones_saltadas,
     pregunta_de_posicion,
+    reanudar_test,
     responder,
+    restante_s,
     siguiente_sin_responder,
     teclado_saltadas,
     teclado_test,
@@ -123,6 +127,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         update.effective_chat.id,
         "🚗 <b>Bot de práctica del carnet B</b>\n\n"
         "/test — empezar un test de 30 preguntas en 30 minutos\n"
+        "/pausar · /reanudar — parar y seguir el reloj del test\n"
+        "/terminar — cerrar el test antes de tiempo\n"
         "/desfasar &lt;id&gt; — marcar una pregunta como desfasada\n"
         "/activar &lt;id&gt; — reactivar una pregunta\n\n"
         "Dentro del test: responde con A/B/C, salta con ⏭ y vuelve a las "
@@ -209,11 +215,18 @@ async def cmd_test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         en_curso = test_abierto(conn)
         if en_curso is not None:
             pendientes = len(posiciones_pendientes(conn, en_curso["id"]))
-            mensaje = (
-                f"🧪 Ya hay un test en curso (#{en_curso['id']}): "
-                f"quedan {pendientes} preguntas por responder.\n"
-                "Contesta o salta para avanzar."
-            )
+            if en_curso["estado"] == "pausado":
+                mensaje = (
+                    f"⏸ Hay un test en pausa (#{en_curso['id']}) con "
+                    f"{pendientes} preguntas por responder.\n"
+                    "Continúa con /reanudar o ciérralo con /terminar."
+                )
+            else:
+                mensaje = (
+                    f"🧪 Ya hay un test en curso (#{en_curso['id']}): "
+                    f"quedan {pendientes} preguntas por responder.\n"
+                    "Contesta o salta para avanzar (o /terminar para cerrarlo)."
+                )
         else:
             activas = conn.execute(
                 "SELECT COUNT(*) FROM preguntas WHERE activa = 1"
@@ -282,18 +295,89 @@ async def enviar_pregunta_test(
         )
 
 
-async def enviar_cierre(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, test
-) -> None:
+async def enviar_cierre(bot, chat_id: int, test) -> None:
     """Resumen al cerrar el test (el resultado completo llega después)."""
     minutos, segundos = divmod(test["tiempo_s"] or 0, 60)
-    await context.bot.send_message(
+    await bot.send_message(
         chat_id,
         f"✅ Test #{test['id']} terminado.\n"
         f"✔️ {test['aciertos']} aciertos · ❌ {test['fallos']} fallos · "
         f"⏸ {test['sin_responder']} sin responder\n"
         f"⏱ {minutos} min {segundos} s",
     )
+
+
+def _texto_aviso(test_id: int, minutos: int) -> str:
+    if minutos == 1:
+        return f"⏳ ¡Queda 1 minuto para acabar el test #{test_id}!"
+    return f"⏳ Quedan {minutos} minutos para el test #{test_id}."
+
+
+async def job_reloj(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cierra el test cuando se agota el tiempo y manda los avisos 15/5/1.
+
+    Los flags de aviso y el tiempo viven en SQLite, así que un reinicio no
+    repite avisos ni alarga el test.
+    """
+    ajustes: Ajustes = context.application.bot_data["ajustes"]
+    with conexion(ajustes.db_path) as conn:
+        accion = evaluar_reloj(conn)
+    if accion is None:
+        return
+    if accion[0] == "cerrado":
+        log.info("Test #%s cerrado por tiempo", accion[1]["id"])
+        await enviar_cierre(context.bot, ajustes.chat_id, accion[1])
+        return
+    _, test_id, minutos = accion
+    log.info("Aviso de %s min para el test #%s", minutos, test_id)
+    await context.bot.send_message(ajustes.chat_id, _texto_aviso(test_id, minutos))
+
+
+async def cmd_pausar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ajustes: Ajustes = context.application.bot_data["ajustes"]
+    with conexion(ajustes.db_path) as conn:
+        abierto = test_abierto(conn)
+        if abierto is None:
+            mensaje = "No hay ningún test en curso."
+        else:
+            error = pausar_test(conn, abierto["id"])
+            mensaje = error or (
+                "⏸ Test en pausa: el tiempo no corre. "
+                "Continúa con /reanudar."
+            )
+    await context.bot.send_message(update.effective_chat.id, mensaje)
+
+
+async def cmd_reanudar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ajustes: Ajustes = context.application.bot_data["ajustes"]
+    with conexion(ajustes.db_path) as conn:
+        abierto = test_abierto(conn)
+        if abierto is None:
+            mensaje = "No hay ningún test en curso."
+        else:
+            error = reanudar_test(conn, abierto["id"])
+            if error is None:
+                restante = restante_s(obtener_test(conn, abierto["id"]))
+                minutos, segundos = divmod(restante, 60)
+                mensaje = f"▶️ Test reanudado: quedan {minutos} min {segundos} s."
+            else:
+                mensaje = error
+    await context.bot.send_message(update.effective_chat.id, mensaje)
+
+
+async def cmd_terminar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Termina el test antes de tiempo (contando lo que quede sin responder)."""
+    ajustes: Ajustes = context.application.bot_data["ajustes"]
+    cerrado = None
+    mensaje = "No hay ningún test en curso."
+    with conexion(ajustes.db_path) as conn:
+        abierto = test_abierto(conn)
+        if abierto is not None:
+            cerrado = cerrar_test(conn, abierto["id"])
+    if cerrado is not None:
+        await enviar_cierre(context.bot, update.effective_chat.id, cerrado)
+        return
+    await context.bot.send_message(update.effective_chat.id, mensaje)
 
 
 async def _editar_markup(query, markup) -> None:
@@ -345,7 +429,7 @@ async def on_callback_examen(
     if tipo == "avanzar":
         siguiente, cerrado = plan[1], plan[2]
         if cerrado is not None:
-            await enviar_cierre(context, chat_id, cerrado)
+            await enviar_cierre(context.bot, chat_id, cerrado)
         elif siguiente is not None:
             await enviar_pregunta_test(
                 context, chat_id, ajustes, test_id, siguiente
@@ -483,6 +567,17 @@ async def post_init(application: Application) -> None:
     if activadas:
         log.info("Imágenes ya disponibles: %d preguntas activadas", activadas)
 
+    # Un test que venció mientras el bot estaba caído se cierra al arrancar.
+    with conexion(ajustes.db_path) as conn:
+        accion = evaluar_reloj(conn)
+    if accion is not None and accion[0] == "cerrado":
+        log.info("Test #%s vencido durante el reinicio", accion[1]["id"])
+        await application.bot.send_message(
+            ajustes.chat_id,
+            "⏰ Se acabó el tiempo mientras el bot estaba fuera.",
+        )
+        await enviar_cierre(application.bot, ajustes.chat_id, accion[1])
+
     # Toda la programación vive dentro del bot: sin cron ni systemd.
     application.job_queue.run_daily(
         job_sheets,
@@ -494,6 +589,12 @@ async def post_init(application: Application) -> None:
         interval=300,
         first=10,
         name="sync_imagenes",
+    )
+    application.job_queue.run_repeating(
+        job_reloj,
+        interval=30,
+        first=15,
+        name="reloj_test",
     )
     log.info("Bot listo para chat_id=%s", ajustes.chat_id)
 
@@ -509,6 +610,9 @@ def crear_aplicacion(ajustes: Ajustes) -> Application:
     solo = SoloMiChat(ajustes.chat_id)
     app.add_handler(CommandHandler("start", cmd_start, filters=solo))
     app.add_handler(CommandHandler("test", cmd_test, filters=solo))
+    app.add_handler(CommandHandler("pausar", cmd_pausar, filters=solo))
+    app.add_handler(CommandHandler("reanudar", cmd_reanudar, filters=solo))
+    app.add_handler(CommandHandler("terminar", cmd_terminar, filters=solo))
     app.add_handler(CommandHandler("desfasar", cmd_desfasar, filters=solo))
     app.add_handler(CommandHandler("activar", cmd_activar, filters=solo))
     # Los callbacks "t:..." son los del test en curso.
