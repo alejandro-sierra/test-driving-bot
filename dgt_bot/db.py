@@ -12,6 +12,7 @@ from .config import (
     SCHEMA_PATH,
 )
 from .hashing import calcular_hash
+from .migraciones import MIGRACIONES
 
 
 @contextmanager
@@ -30,12 +31,59 @@ def conexion(db_path=DB_PATH):
         conn.close()
 
 
-def inicializar(db_path=DB_PATH) -> None:
+def _tabla_existe(conn: sqlite3.Connection, nombre: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (nombre,)
+        ).fetchone()
+        is not None
+    )
+
+
+def inicializar(db_path=DB_PATH) -> list[str]:
+    """Crea el esquema y aplica las migraciones pendientes.
+
+    Devuelve las versiones aplicadas en esta ejecución (vacío si no había nada
+    pendiente o si la base es nueva: entonces se registran sin ejecutar).
+    """
     with conexion(db_path) as conn:
-        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-        columnas = {r["name"] for r in conn.execute("PRAGMA table_info(preguntas)")}
-        if "explicacion" not in columnas:
-            conn.execute("ALTER TABLE preguntas ADD COLUMN explicacion TEXT")
+        base_nueva = not _tabla_existe(conn, "preguntas")
+        esquema = SCHEMA_PATH.read_text(encoding="utf-8")
+        conn.executescript(esquema)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "  version TEXT PRIMARY KEY,"
+            "  aplicada_en TEXT NOT NULL DEFAULT (datetime('now')))"
+        )
+        registradas = {
+            fila[0] for fila in conn.execute("SELECT version FROM schema_migrations")
+        }
+        pendientes = [m for m in MIGRACIONES if m[0] not in registradas]
+
+        aplicadas: list[str] = []
+        if base_nueva:
+            for version, _ in pendientes:
+                conn.execute(
+                    "INSERT INTO schema_migrations (version) VALUES (?)", (version,)
+                )
+        else:
+            for version, funcion in pendientes:
+                conn.execute("BEGIN")
+                try:
+                    funcion(conn)
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version) VALUES (?)", (version,)
+                    )
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.rollback()
+                    raise
+                aplicadas.append(version)
+            if aplicadas:
+                # schema.sql define vistas/objetos que las migraciones pueden
+                # haber eliminado: se vuelve a aplicar (todo es IF NOT EXISTS).
+                conn.executescript(esquema)
+    return aplicadas
 
 
 def cargar_hashes_sin_imagen(conn: sqlite3.Connection) -> set[str]:

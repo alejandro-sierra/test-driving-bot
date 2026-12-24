@@ -56,10 +56,12 @@ def main(argv=None) -> int:
     sub.add_parser("bot", help="Arranca el bot por long polling")
 
     args = parser.parse_args(argv)
-    inicializar()
+    aplicadas = inicializar()
 
     if args.comando == "init-db":
         print(f"Esquema listo en {DB_PATH}")
+        for version in aplicadas:
+            print(f"Migración aplicada: {version}")
         return 0
 
     if args.comando == "importar-semilla":

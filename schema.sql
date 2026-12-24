@@ -46,7 +46,9 @@ SELECT p.id, p.enunciado, p.fuente_url, p.fecha_publicacion,
   u.acierto AS ultimo_acierto,
   u.respondida_en AS ultima_vez_utc,
   COALESCE(ra.racha,0) AS racha,
-  CASE WHEN t.veces IS NULL THEN 'nueva'
+  CASE WHEN p.activa = 0 THEN 'desfasada'
+       WHEN p.activa = 2 THEN 'imagen pendiente'
+       WHEN t.veces IS NULL THEN 'nueva'
        WHEN u.acierto = 0 THEN 'fallada'
        WHEN ra.dias >= 3 THEN 'dominada'
        ELSE 'en repaso' END AS estado
@@ -54,4 +56,4 @@ FROM preguntas p
 LEFT JOIN totales t ON t.pregunta_id = p.id
 LEFT JOIN respuestas u ON u.id = t.ultima_id
 LEFT JOIN racha ra ON ra.pregunta_id = p.id
-WHERE p.activa = 1;
+WHERE p.activa = 1 OR COALESCE(t.veces, 0) > 0;

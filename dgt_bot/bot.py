@@ -369,7 +369,9 @@ async def job_sheets(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def post_init(application: Application) -> None:
     ajustes: Ajustes = application.bot_data["ajustes"]
-    inicializar(ajustes.db_path)
+    aplicadas = inicializar(ajustes.db_path)
+    for version in aplicadas:
+        log.info("Migración aplicada: %s", version)
     with conexion(ajustes.db_path) as conn:
         n = conn.execute("SELECT COUNT(*) FROM preguntas").fetchone()[0]
         if n == 0 and SEED_B_PATH.is_file():

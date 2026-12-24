@@ -1,0 +1,43 @@
+"""Migraciones de SQLite: se aplican en orden y quedan en `schema_migrations`.
+
+Reglas:
+
+- `schema.sql` es la **fuente única** de tablas, índices y vistas. Una migración
+  que quiera cambiar una vista la elimina (`DROP VIEW`) y, al terminar,
+  `inicializar()` vuelve a aplicar `schema.sql` para recrearla con la definición
+  nueva. Así no se duplica el texto de la vista y no puede haber desajustes.
+- Cada migración corre en una transacción junto con su registro: o se aplica
+  entera y se anota, o no queda nada a medias.
+- En una base recién creada no se ejecutan (el esquema ya trae el estado final);
+  solo se registran como aplicadas.
+"""
+
+import sqlite3
+from collections.abc import Callable
+
+Migracion = tuple[str, Callable[[sqlite3.Connection], None]]
+
+
+def _columnas(conn: sqlite3.Connection, tabla: str) -> set[str]:
+    return {fila["name"] for fila in conn.execute(f"PRAGMA table_info({tabla})")}
+
+
+def _m000_explicacion(conn: sqlite3.Connection) -> None:
+    """Migra bases antiguas que no tienen la columna preguntas.explicacion."""
+    if "explicacion" not in _columnas(conn, "preguntas"):
+        conn.execute("ALTER TABLE preguntas ADD COLUMN explicacion TEXT")
+
+
+def _m001_recrear_vista_estadisticas(conn: sqlite3.Connection) -> None:
+    """La vista pasa a incluir preguntas desfasadas con historial y su estado.
+
+    El `CREATE` lo aporta schema.sql: esta migración solo elimina la definición
+    antigua para que el esquema la vuelva a crear (ver docstring del módulo).
+    """
+    conn.execute("DROP VIEW IF EXISTS estadisticas")
+
+
+MIGRACIONES: list[Migracion] = [
+    ("000_explicacion", _m000_explicacion),
+    ("001_recrear_vista_estadisticas", _m001_recrear_vista_estadisticas),
+]
