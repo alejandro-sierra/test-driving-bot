@@ -1,0 +1,185 @@
+"""Acceso a SQLite: esquema, migración de explicacion, deduplicación y estado."""
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+from .config import (
+    ACTIVA,
+    DB_PATH,
+    IMAGEN_PENDIENTE,
+    IMAGES_DIR,
+    SCHEMA_PATH,
+)
+from .hashing import calcular_hash
+
+
+@contextmanager
+def conexion(db_path=DB_PATH):
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def inicializar(db_path=DB_PATH) -> None:
+    with conexion(db_path) as conn:
+        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        columnas = {r["name"] for r in conn.execute("PRAGMA table_info(preguntas)")}
+        if "explicacion" not in columnas:
+            conn.execute("ALTER TABLE preguntas ADD COLUMN explicacion TEXT")
+
+
+def cargar_hashes_sin_imagen(conn: sqlite3.Connection) -> set[str]:
+    """Precalcula hashes (enunciado+opciones, sin imagen) de las preguntas existentes."""
+    return {
+        calcular_hash(
+            fila["enunciado"],
+            {"a": fila["opcion_a"], "b": fila["opcion_b"], "c": fila["opcion_c"]},
+            None,
+        )
+        for fila in conn.execute(
+            "SELECT enunciado, opcion_a, opcion_b, opcion_c FROM preguntas"
+        )
+    }
+
+
+def insertar_pregunta(
+    conn: sqlite3.Connection,
+    *,
+    enunciado: str,
+    opcion_a: str,
+    opcion_b: str,
+    opcion_c: str,
+    correcta: str,
+    imagen_url: str | None = None,
+    explicacion: str | None = None,
+    fuente_url: str,
+    fecha_publicacion: str | None = None,
+    activa: int = ACTIVA,
+    descargada_en: str | None = None,
+    dedup_sin_imagen: bool = False,
+    hashes_sin_imagen: set[str] | None = None,
+) -> str:
+    """Inserta si no existe; devuelve 'insertada' o 'duplicada'."""
+    opciones = {"a": opcion_a, "b": opcion_b, "c": opcion_c}
+    hash_val = calcular_hash(enunciado, opciones, imagen_url)
+    if conn.execute("SELECT 1 FROM preguntas WHERE hash = ?", (hash_val,)).fetchone():
+        return "duplicada"
+
+    hash_sin_img = None
+    if dedup_sin_imagen:
+        # Semilla opcional con formato de imagen distinto: no duplicar
+        # preguntas ya presentes aunque la imagen se refiera de otra forma.
+        hash_sin_img = calcular_hash(enunciado, opciones, None)
+        existentes = (
+            hashes_sin_imagen
+            if hashes_sin_imagen is not None
+            else cargar_hashes_sin_imagen(conn)
+        )
+        if hash_sin_img in existentes:
+            return "duplicada"
+
+    conn.execute(
+        """
+        INSERT INTO preguntas (
+          hash, enunciado, opcion_a, opcion_b, opcion_c, correcta,
+          explicacion, imagen_url, fuente_url, fecha_publicacion, activa, descargada_en
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            hash_val,
+            enunciado,
+            opcion_a,
+            opcion_b,
+            opcion_c,
+            correcta,
+            explicacion,
+            imagen_url,
+            fuente_url,
+            fecha_publicacion,
+            activa,
+            descargada_en or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        ),
+    )
+    if hash_sin_img is not None and hashes_sin_imagen is not None:
+        hashes_sin_imagen.add(hash_sin_img)
+    return "insertada"
+
+
+def fijar_activa(conn: sqlite3.Connection, *, ids=None, fecha_publicacion=None, activa: int) -> int:
+    clausulas, params = [], []
+    if ids is not None:
+        if not ids:
+            return 0
+        marcas = ",".join("?" for _ in ids)
+        clausulas.append(f"id IN ({marcas})")
+        params.extend(ids)
+    if fecha_publicacion is not None:
+        clausulas.append("fecha_publicacion = ?")
+        params.append(fecha_publicacion)
+    if not clausulas:
+        raise ValueError("Indica ids o fecha_publicacion")
+    params.append(int(activa))
+    cur = conn.execute(
+        f"UPDATE preguntas SET activa = ? WHERE {' AND '.join(clausulas)}", params
+    )
+    return cur.rowcount
+
+
+def sincronizar_imagenes(
+    conn: sqlite3.Connection, images_dir=IMAGES_DIR
+) -> int:
+    """Activa preguntas con imagen pendiente cuyo fichero ya está en /data/images."""
+    filas = conn.execute(
+        "SELECT id, imagen_url FROM preguntas WHERE activa = ? AND imagen_url IS NOT NULL",
+        (IMAGEN_PENDIENTE,),
+    ).fetchall()
+    disponibles = [
+        (fila["id"],) for fila in filas if (images_dir / fila["imagen_url"]).is_file()
+    ]
+    if disponibles:
+        conn.executemany(
+            "UPDATE preguntas SET activa = ? WHERE id = ?",
+            [(ACTIVA, pid) for (pid,) in disponibles],
+        )
+    return len(disponibles)
+
+
+def resumen(db_path=DB_PATH) -> dict:
+    with conexion(db_path) as conn:
+        total = conn.execute("SELECT COUNT(*) FROM preguntas").fetchone()[0]
+        activas = conn.execute(
+            "SELECT COUNT(*) FROM preguntas WHERE activa = ?", (ACTIVA,)
+        ).fetchone()[0]
+        pendientes = conn.execute(
+            "SELECT COUNT(*) FROM preguntas WHERE activa = ?", (IMAGEN_PENDIENTE,)
+        ).fetchone()[0]
+        con_explicacion = conn.execute(
+            "SELECT COUNT(*) FROM preguntas WHERE explicacion IS NOT NULL AND explicacion != ''"
+        ).fetchone()[0]
+        fechas = conn.execute(
+            "SELECT MIN(fecha_publicacion), MAX(fecha_publicacion), "
+            "COUNT(DISTINCT fecha_publicacion) FROM preguntas"
+        ).fetchone()
+        return {
+            "total": total,
+            "activas": activas,
+            "desfasadas": total - activas - pendientes,
+            "imagen_pendiente": pendientes,
+            "con_imagen": conn.execute(
+                "SELECT COUNT(*) FROM preguntas WHERE imagen_url IS NOT NULL"
+            ).fetchone()[0],
+            "con_explicacion": con_explicacion,
+            "fecha_min": fechas[0],
+            "fecha_max": fechas[1],
+            "fechas_distintas": fechas[2],
+        }
