@@ -112,6 +112,14 @@ def test_migracion_sobre_copia_de_la_base_actual(tmp_path):
         origen.backup(destino)
     origen.close()
 
+    # Se reescena la base previa al refactor: sin registrar las migraciones y
+    # con la definición antigua de la vista. Así el test da igual si la base
+    # real ya la inicializó el bot o si aún no la ha tocado nadie.
+    with conexion(copia) as conn:
+        conn.execute("DROP TABLE IF EXISTS schema_migrations")
+        conn.execute("DROP VIEW IF EXISTS estadisticas")
+        conn.execute(VISTA_ANTIGUA)
+
     # Historial de prueba: una respuesta a una pregunta que pasa a desfasada.
     with conexion(copia) as conn:
         pid = conn.execute("SELECT id FROM preguntas LIMIT 1").fetchone()[0]

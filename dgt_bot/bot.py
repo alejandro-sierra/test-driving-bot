@@ -14,7 +14,7 @@ from datetime import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
+from telegram import InputFile, Update
 from telegram.error import TelegramError
 from telegram.ext import (
     Application,
@@ -38,7 +38,6 @@ from .db import (
     estado_imagenes,
     fijar_activa,
     inicializar,
-    resumen,
     sincronizar_imagenes,
 )
 from .examen import (
@@ -58,16 +57,7 @@ from .examen import (
     test_abierto,
     texto_test,
 )
-from .horario import hoy
-from .seleccion import (
-    BLOQUE,
-    NUM_BLOQUES,
-    OBJETIVO_DIARIO,
-    elegir_pregunta,
-    marcar_desfasada,
-    progreso_diario,
-    registrar_respuesta,
-)
+from .seleccion import marcar_desfasada
 from .seed import importar_semilla_b
 from .sheets import volcar_estadisticas
 
@@ -127,131 +117,18 @@ def ruta_imagen(ajustes: Ajustes, imagen_url: str | None) -> Path | None:
     return ruta if ruta.is_file() else None
 
 
-def teclado_pregunta(pregunta_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("A", callback_data=f"r:{pregunta_id}:a"),
-                InlineKeyboardButton("B", callback_data=f"r:{pregunta_id}:b"),
-                InlineKeyboardButton("C", callback_data=f"r:{pregunta_id}:c"),
-            ],
-            [
-                InlineKeyboardButton("⏭ Siguiente", callback_data="n:next"),
-                InlineKeyboardButton("⛔ Desfasada", callback_data=f"x:{pregunta_id}"),
-            ],
-        ]
-    )
-
-
-def texto_pregunta(fila, prog: dict) -> str:
-    negrita = "<b>"
-    fin = "</b>"
-    linea = (
-        f"{negrita}Pregunta {prog['respondidas'] + 1}/{OBJETIVO_DIARIO}"
-        f" · Bloque {prog['bloque_actual']}/{NUM_BLOQUES}{fin}\n"
-        f"{_esc(fila['enunciado'])}\n\n"
-        f"A) {_esc(fila['opcion_a'])}\n"
-        f"B) {_esc(fila['opcion_b'])}\n"
-        f"C) {_esc(fila['opcion_c'])}"
-    )
-    if fila["imagen_url"]:
-        linea += f"\n\n🖼 Imagen: {_esc(fila['imagen_url'])}"
-    return linea
-
-
-async def enviar_pregunta(
-    context: ContextTypes.DEFAULT_TYPE,
-    chat_id: int,
-    ajustes: Ajustes,
-    *,
-    excluir_id: int | None = None,
-) -> None:
-    with conexion(ajustes.db_path) as conn:
-        dia = hoy()
-        prog = progreso_diario(conn, dia)
-        if prog["respondidas"] >= OBJETIVO_DIARIO:
-            await context.bot.send_message(
-                chat_id,
-                f"🎯 Objetivo diario completado: {prog['respondidas']}/{OBJETIVO_DIARIO} "
-                f"({prog['aciertos']} aciertos, {prog['fallos']} fallos). ¡Mañana más!",
-            )
-            return
-        ultimo = context.application.bot_data.get("ultimo_id")
-        fila = elegir_pregunta(conn, dia, ultimo_id=excluir_id or ultimo)
-        if fila is None:
-            await context.bot.send_message(
-                chat_id, "No hay preguntas activas disponibles (revisa activa o /activar)."
-            )
-            return
-
-    caption = texto_pregunta(fila, prog)
-    markup = teclado_pregunta(fila["id"])
-    ruta = ruta_imagen(ajustes, fila["imagen_url"])
-    try:
-        if ruta is not None:
-            await context.bot.send_photo(
-                chat_id=chat_id,
-                photo=InputFile(str(ruta)),
-                caption=caption,
-                reply_markup=markup,
-                parse_mode="HTML",
-            )
-        else:
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text=caption,
-                reply_markup=markup,
-                parse_mode="HTML",
-            )
-    except TelegramError as exc:
-        log.exception("Error al enviar pregunta %s", fila["id"])
-        await context.bot.send_message(
-            chat_id, f"⚠️ No se pudo enviar la pregunta ({exc}). Prueba /siguiente."
-        )
-        return
-    context.application.bot_data["ultimo_id"] = fila["id"]
-
-
-async def _resumen_bloque(context, chat_id: int, prog: dict) -> None:
-    numero = prog["respondidas"] // BLOQUE
-    await context.bot.send_message(
-        chat_id,
-        f"📊 Bloque {numero}/{NUM_BLOQUES} completado · "
-        f"Llevas {prog['respondidas']}/{OBJETIVO_DIARIO} "
-        f"({prog['aciertos']} aciertos, {prog['fallos']} fallos).",
-    )
-
-
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    ajustes: Ajustes = context.application.bot_data["ajustes"]
+    """Solo ayuda: el test se arranca con /test."""
     await context.bot.send_message(
         update.effective_chat.id,
-        "🚗 Bot de práctica B listo. 120 preguntas/día en 4 bloques de 30.\n"
-        "Usa /siguiente, /estado o /desfasar <id>.",
+        "🚗 <b>Bot de práctica del carnet B</b>\n\n"
+        "/test — empezar un test de 30 preguntas en 30 minutos\n"
+        "/desfasar &lt;id&gt; — marcar una pregunta como desfasada\n"
+        "/activar &lt;id&gt; — reactivar una pregunta\n\n"
+        "Dentro del test: responde con A/B/C, salta con ⏭ y vuelve a las "
+        "saltadas con ↩.",
+        parse_mode="HTML",
     )
-    await enviar_pregunta(context, update.effective_chat.id, ajustes)
-
-
-async def cmd_siguiente(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    ajustes: Ajustes = context.application.bot_data["ajustes"]
-    await enviar_pregunta(context, update.effective_chat.id, ajustes)
-
-
-async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    ajustes: Ajustes = context.application.bot_data["ajustes"]
-    with conexion(ajustes.db_path) as conn:
-        prog = progreso_diario(conn, hoy())
-    res = resumen(ajustes.db_path)
-    lines = [
-        f"📅 Hoy ({prog['dia']}): {prog['respondidas']}/{prog['objetivo']} "
-        f"· {prog['aciertos']} aciertos · {prog['fallos']} fallos "
-        f"· Bloque {prog['bloque_actual']}/{prog['num_bloques']}",
-        f"Activas: {res['activas']} | Imagen pendiente: {res['imagen_pendiente']} "
-        f"| Desfasadas: {res['desfasadas']}",
-    ]
-    for b in prog["bloques"]:
-        lines.append(f"  Bloque {b['num']}: {b['total']}/30 ({b['aciertos']} aciertos)")
-    await context.bot.send_message(update.effective_chat.id, "\n".join(lines))
 
 
 async def cmd_desfasar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -554,67 +431,6 @@ def _planificar_examen(conn, test_id: int, partes: list[str]) -> tuple:
     return ("nada",)
 
 
-async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    ajustes: Ajustes = context.application.bot_data["ajustes"]
-    chat_id = update.effective_chat.id
-    if chat_id != ajustes.chat_id:
-        log.warning("Callback ignorado de chat no autorizado: %s", chat_id)
-        return
-    query = update.callback_query
-    await query.answer()
-    datos = query.data or ""
-
-    if datos.startswith("r:"):
-        _, pid_s, letra = datos.split(":", 2)
-        pid = int(pid_s)
-        dia = hoy()
-        with conexion(ajustes.db_path) as conn:
-            resultado = registrar_respuesta(conn, pid, letra, dia)
-            prog = progreso_diario(conn, dia)
-        await query.edit_message_reply_markup(reply_markup=None)
-        if resultado is None:
-            await context.bot.send_message(
-                chat_id, "Esta pregunta ya fue respondida hoy o está inactiva."
-            )
-            return
-        acierto, fila = resultado
-        correcta = fila["correcta"].upper()
-        if acierto:
-            texto = f"✅ <b>¡Correcto!</b> ({correcta})"
-        else:
-            texto = (
-                f"❌ <b>Incorrecta.</b> La correcta es {correcta}: "
-                f"{_esc(fila['opcion_' + fila['correcta']])}"
-            )
-        if fila["explicacion"]:
-            texto += f"\n\n📖 {_esc(fila['explicacion'])}"
-        if fila["imagen_url"]:
-            texto += f"\n\n🖼 Imagen: {_esc(fila['imagen_url'])}"
-        await context.bot.send_message(chat_id, texto, parse_mode="HTML")
-
-        if prog["respondidas"] % BLOQUE == 0:
-            await _resumen_bloque(context, chat_id, prog)
-        if prog["respondidas"] < OBJETIVO_DIARIO:
-            await enviar_pregunta(context, chat_id, ajustes, excluir_id=pid)
-        return
-
-    if datos.startswith("x:"):
-        pid = int(datos.split(":", 1)[1])
-        with conexion(ajustes.db_path) as conn:
-            ok = marcar_desfasada(conn, pid)
-        await query.edit_message_reply_markup(reply_markup=None)
-        await context.bot.send_message(
-            chat_id,
-            f"⛔ Pregunta #{pid} marcada como desfasada." if ok else "No se pudo desfasar.",
-        )
-        await enviar_pregunta(context, chat_id, ajustes, excluir_id=pid)
-        return
-
-    if datos == "n:next":
-        await query.edit_message_reply_markup(reply_markup=None)
-        await enviar_pregunta(context, chat_id, ajustes)
-
-
 async def job_sync_imagenes(context: ContextTypes.DEFAULT_TYPE) -> None:
     ajustes: Ajustes = context.application.bot_data["ajustes"]
     with conexion(ajustes.db_path) as conn:
@@ -693,15 +509,10 @@ def crear_aplicacion(ajustes: Ajustes) -> Application:
     solo = SoloMiChat(ajustes.chat_id)
     app.add_handler(CommandHandler("start", cmd_start, filters=solo))
     app.add_handler(CommandHandler("test", cmd_test, filters=solo))
-    app.add_handler(CommandHandler("siguiente", cmd_siguiente, filters=solo))
-    app.add_handler(CommandHandler("estado", cmd_estado, filters=solo))
     app.add_handler(CommandHandler("desfasar", cmd_desfasar, filters=solo))
     app.add_handler(CommandHandler("activar", cmd_activar, filters=solo))
-    # El patrón reparte los callbacks: "t:..." es el test, el resto el flujo viejo.
+    # Los callbacks "t:..." son los del test en curso.
     app.add_handler(CallbackQueryHandler(on_callback_examen, pattern=r"^t:"))
-    app.add_handler(
-        CallbackQueryHandler(on_callback, pattern=r"^(r:|x:|n:next)")
-    )
     return app
 
 

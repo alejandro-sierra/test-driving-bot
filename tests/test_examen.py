@@ -288,6 +288,24 @@ def test_planificar_respuesta_avanza_y_cierra(tmp_path):
         )
 
 
+def test_texto_test_escapea_html():
+    texto = texto_test(
+        {
+            "posicion": 3,
+            "enunciado": "¿Qué dice <A> & C?",
+            "opcion_a": "Sí <b>",
+            "opcion_b": "No",
+            "opcion_c": "Tal vez",
+            "imagen_url": "6288.jpg",
+        },
+        30,
+    )
+    assert "Pregunta 3/30" in texto
+    assert "&lt;A&gt; &amp; C?" in texto
+    assert "Sí &lt;b&gt;" in texto
+    assert "Imagen: 6288.jpg" in texto
+
+
 def test_planificar_saltar_ofrece_las_saltadas_al_acabar(tmp_path):
     db = _crear(tmp_path)
     with conexion(db) as conn:

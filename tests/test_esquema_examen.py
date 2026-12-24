@@ -131,6 +131,11 @@ def test_esquema_del_examen_sobre_copia_de_la_base_actual(tmp_path):
         origen.backup(destino)
     origen.close()
 
+    # Se reescena la base previa al modo examen (sin registrar la migración),
+    # para que el test sirva tanto si la base real ya se inicializó como si no.
+    with conexion(copia) as conn:
+        conn.execute("DROP TABLE IF EXISTS schema_migrations")
+
     aplicadas = inicializar(copia)
     assert "002_modo_examen" in aplicadas
 

@@ -41,11 +41,12 @@ def test_hasta_diez_repaso_y_el_resto_nuevas(tmp_path):
     db = tmp_path / "t.db"
     inicializar(db)
     with conexion(db) as conn:
-        # 12 falladas (exceden el cupo de 10) + 25 nuevas
+        # 12 falladas (exceden el cupo de 10) + 25 nuevas fechadas + 1 sin fecha
         for i in range(12):
             _add(conn, f"fallada {i}")
         for i in range(25):
             _add(conn, f"nueva {i}", fecha="2026-06-01")
+        _add(conn, "sin fecha")  # el juego vigente: se antepone a las fechadas
         for fila in conn.execute(
             "SELECT id FROM preguntas WHERE enunciado LIKE 'fallada %'"
         ):
@@ -65,6 +66,9 @@ def test_hasta_diez_repaso_y_el_resto_nuevas(tmp_path):
     # El repaso va primero y, dentro de él, la menos vista
     assert estados_elegidos[:10] == ["fallada"] * 10
     assert elegidas[0]["ultima_vez_utc"] <= elegidas[9]["ultima_vez_utc"]
+    # Entre las nuevas, la sin fecha (juego vigente) va antes que las fechadas
+    assert estados_elegidos[10] == "nueva"
+    assert elegidas[10]["enunciado"] == "sin fecha"
 
 
 def test_completa_con_las_vistas_hace_mas_tiempo(tmp_path):

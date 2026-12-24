@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dgt_bot.bot import SoloMiChat, es_imagen_local, ruta_imagen, texto_pregunta
+from dgt_bot.bot import SoloMiChat, es_imagen_local, ruta_imagen
 from dgt_bot.db import conexion, inicializar, insertar_pregunta
 from dgt_bot.sheets import leer_estadisticas
 
@@ -21,21 +21,6 @@ def test_imagen_local_solo_nombre():
     assert es_imagen_local("6288.jpg")
     assert not es_imagen_local("http://revista.dgt.es/Galerias/test/N-244/P1.jpg")
     assert not es_imagen_local(None)
-
-
-def test_texto_pregunta_incluye_enlace_imagen_y_escapea_html():
-    fila = {
-        "enunciado": "¿Qué dice <A>?",
-        "opcion_a": "Sí",
-        "opcion_b": "No",
-        "opcion_c": "Tal vez",
-        "imagen_url": "6288.jpg",
-    }
-    prog = {"respondidas": 0, "bloque_actual": 1}
-    texto = texto_pregunta(fila, prog)
-    assert "&lt;A&gt;" in texto
-    assert "Pregunta 1/120" in texto
-    assert "Imagen: 6288.jpg" in texto
 
 
 def test_ruta_imagen(tmp_path):
