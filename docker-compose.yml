@@ -1,0 +1,24 @@
+services:
+  bot:
+    build: .
+    image: test-driving-bot:latest
+    container_name: test-driving-bot
+    restart: unless-stopped
+    # Usuario sin privilegios con el UID/GID del dueño de ./data en el host
+    # (en Raspberry Pi suele ser 1000:1000).
+    user: "${RUN_UID:-1000}:${RUN_GID:-1000}"
+    env_file: .env
+    environment:
+      TZ: Europe/Madrid
+      DB_PATH: /data/dgt.db
+      IMAGES_DIR: /data/images
+    volumes:
+      - ./data:/data
+      - ./images:/data/images:ro
+      - ./credentials:/app/credentials:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Sin ports: el bot usa long polling (solo conexiones salientes).
