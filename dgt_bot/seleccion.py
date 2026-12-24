@@ -72,6 +72,59 @@ def marcar_desfasada(conn: sqlite3.Connection, pregunta_id: int) -> bool:
     return cur.rowcount == 1
 
 
+_SQL_EXAMEN = """
+FROM preguntas p
+JOIN estadisticas v ON v.id = p.id
+WHERE p.activa = 1
+"""
+
+
+def elegir_para_examen(
+    conn: sqlite3.Connection, *, limite: int = 30, max_repaso: int = 10
+) -> list[sqlite3.Row]:
+    """Elige las preguntas de un test sin repetir.
+
+    - hasta `max_repaso` falladas o en repaso (las menos vistas primero),
+    - el resto nuevas (las más recientes primero),
+    - si faltan, completa con las vistas hace más tiempo.
+
+    Los tres grupos son disjuntos (cada pregunta tiene un solo estado en la
+    vista), así que no puede salir dos veces.
+    """
+    elegidas: list[sqlite3.Row] = []
+
+    repaso = conn.execute(
+        "SELECT p.*, v.estado, v.ultima_vez_utc " + _SQL_EXAMEN
+        + " AND v.estado IN ('fallada', 'en repaso')"
+        + " ORDER BY COALESCE(v.ultima_vez_utc, '') ASC, p.id DESC LIMIT ?",
+        (max_repaso,),
+    ).fetchall()
+    elegidas.extend(repaso)
+
+    if len(elegidas) < limite:
+        nuevas = conn.execute(
+            "SELECT p.*, v.estado, v.ultima_vez_utc " + _SQL_EXAMEN
+            + " AND v.estado = 'nueva'"
+            + " ORDER BY p.fecha_publicacion DESC, p.id DESC LIMIT ?",
+            (limite - len(elegidas),),
+        ).fetchall()
+        elegidas.extend(nuevas)
+
+    if len(elegidas) < limite:
+        excluidos = ",".join("?" for _ in elegidas)
+        params = [fila["id"] for fila in elegidas]
+        sql = "SELECT p.*, v.estado, v.ultima_vez_utc " + _SQL_EXAMEN
+        if params:
+            sql += f" AND p.id NOT IN ({excluidos})"
+        sql += (
+            " ORDER BY COALESCE(v.ultima_vez_utc, '') ASC, p.id DESC LIMIT ?"
+        )
+        resto = conn.execute(sql, params + [limite - len(elegidas)]).fetchall()
+        elegidas.extend(resto)
+
+    return elegidas
+
+
 def registrar_respuesta(
     conn: sqlite3.Connection, pregunta_id: int, elegida: str, dia: str
 ) -> tuple[int, sqlite3.Row] | None:
