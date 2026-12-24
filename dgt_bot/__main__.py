@@ -13,7 +13,14 @@ from .config import (
     IMAGEN_PENDIENTE,
     SEED_B_PATH,
 )
-from .db import conexion, fijar_activa, inicializar, resumen, sincronizar_imagenes
+from .db import (
+    conexion,
+    estado_imagenes,
+    fijar_activa,
+    inicializar,
+    resumen,
+    sincronizar_imagenes,
+)
 from .scraper import RobotsError, ejecutar_descarga
 from .seed import cargar_semilla, importar_semilla_antigua, importar_semilla_b
 from .sheets import volcar_estadisticas
@@ -108,6 +115,22 @@ def main(argv=None) -> int:
     if args.comando == "informe":
         for clave, valor in resumen().items():
             print(f"{clave}: {valor}")
+        with conexion() as conn:
+            img = estado_imagenes(conn)
+        print("--- imágenes locales en IMAGES_DIR ---")
+        for clave in (
+            "refs_local",
+            "nombres",
+            "disponibles",
+            "faltantes",
+            "faltan_filas",
+            "pendientes",
+            "activas_sin_fichero",
+        ):
+            print(f"{clave}: {img[clave]}")
+        if img["nombres_faltantes"]:
+            muestra = ", ".join(img["nombres_faltantes"][:5])
+            print(f"faltan (ejemplo): {muestra}…")
         return 0
 
     if args.comando == "volcar-sheets":

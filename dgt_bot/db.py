@@ -154,6 +154,33 @@ def sincronizar_imagenes(
     return len(disponibles)
 
 
+def estado_imagenes(conn: sqlite3.Connection, images_dir=IMAGES_DIR) -> dict:
+    """Recuento de imágenes locales: cuántas hay, cuántas faltan y qué nombres exactos.
+
+    Solo cuenta rutas locales (sin "://"); las URLs remotas nunca tendrán fichero.
+    La comparación es exacta, mayúsculas incluidas, igual que hace sincronizar_imagenes.
+    """
+    filas = conn.execute(
+        "SELECT id, activa, imagen_url FROM preguntas "
+        "WHERE imagen_url IS NOT NULL AND imagen_url NOT LIKE '%://%'"
+    ).fetchall()
+    nombres = {fila["imagen_url"] for fila in filas}
+    faltantes = sorted(n for n in nombres if not (images_dir / n).is_file())
+    sin_fichero = set(faltantes)
+    return {
+        "refs_local": len(filas),
+        "nombres": len(nombres),
+        "disponibles": len(nombres) - len(faltantes),
+        "faltantes": len(faltantes),
+        "faltan_filas": sum(1 for f in filas if f["imagen_url"] in sin_fichero),
+        "pendientes": sum(1 for f in filas if f["activa"] == IMAGEN_PENDIENTE),
+        "activas_sin_fichero": sum(
+            1 for f in filas if f["activa"] == ACTIVA and f["imagen_url"] in sin_fichero
+        ),
+        "nombres_faltantes": faltantes,
+    }
+
+
 def resumen(db_path=DB_PATH) -> dict:
     with conexion(db_path) as conn:
         total = conn.execute("SELECT COUNT(*) FROM preguntas").fetchone()[0]
