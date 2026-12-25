@@ -18,6 +18,7 @@ from .seleccion import elegir_para_examen, registrar_respuesta
 
 LIMITE_PREGUNTAS = 30
 DURACION_S = 30 * 60
+MAX_ERRORES = 3  # con 3 errores o menos (fallos + sin responder) se aprueba
 FORMATO_UTC = "%Y-%m-%d %H:%M:%S"
 
 
@@ -290,9 +291,18 @@ def comprobar_vencido(
 
 
 def cerrar_test(
-    conn: sqlite3.Connection, test_id: int, *, ahora: datetime | None = None
+    conn: sqlite3.Connection,
+    test_id: int,
+    *,
+    ahora: datetime | None = None,
+    terminado_manualmente: bool = False,
 ) -> sqlite3.Row | None:
-    """Cierra el test y calcula sus contadores. None si ya estaba cerrado."""
+    """Cierra el test, calcula contadores y clasifica el resultado.
+
+    None si ya estaba cerrado. `terminado_manualmente` es `/terminar`: si queda
+    algo sin responder el resultado es `incompleto`; el resto de cierres
+    (tiempo agotado o las 30 respondidas) clasifican con los fallos.
+    """
     test = obtener_test(conn, test_id)
     if test is None or test["estado"] == "cerrado":
         return None
@@ -304,17 +314,25 @@ def cerrar_test(
         "  FROM test_preguntas WHERE test_id = ?",
         (test_id,),
     ).fetchone()
+    fallos, sin_responder = conteo["fallos"], conteo["sin_responder"]
+    if terminado_manualmente and sin_responder:
+        resultado = "incompleto"
+    elif fallos + sin_responder <= MAX_ERRORES:
+        resultado = "apto"
+    else:
+        resultado = "suspenso"
     conn.execute(
         "UPDATE tests SET estado = 'cerrado', cerrado_en = ?, aciertos = ?,"
-        "       fallos = ?, sin_responder = ?, tiempo_s = ?"
+        "       fallos = ?, sin_responder = ?, tiempo_s = ?, resultado = ?"
         " WHERE id = ? AND estado != 'cerrado'",
         (
             ahora.strftime(FORMATO_UTC),
             conteo["aciertos"],
-            conteo["fallos"],
-            conteo["sin_responder"],
+            fallos,
+            sin_responder,
             # El tiempo no puede exceder la duración: vencido = duración.
             min(transcurrido_s(test, ahora), test["duracion_s"]),
+            resultado,
             test_id,
         ),
     )
@@ -380,5 +398,129 @@ def teclado_saltadas(
             ]
         )
     return InlineKeyboardMarkup(filas)
+
+
+# ----------------------------------------------------------------- repaso
+
+TIPOS_REPASO = ("falladas", "sin responder")
+
+
+def posiciones_tipo(
+    conn: sqlite3.Connection, test_id: int, tipo: str
+) -> list[int]:
+    """Posiciones del test de ese tipo, en orden."""
+    condicion = "acierto = 0" if tipo == "falladas" else "elegida IS NULL"
+    return [
+        fila[0]
+        for fila in conn.execute(
+            "SELECT posicion FROM test_preguntas"
+            f" WHERE test_id = ? AND {condicion} ORDER BY posicion",
+            (test_id,),
+        )
+    ]
+
+
+def siguiente_tipo(
+    conn: sqlite3.Connection, test_id: int, tipo: str, desde: int
+) -> int | None:
+    """Siguiente posición de ese tipo tras `desde`; None si es la última."""
+    condicion = "acierto = 0" if tipo == "falladas" else "elegida IS NULL"
+    fila = conn.execute(
+        "SELECT posicion FROM test_preguntas"
+        f" WHERE test_id = ? AND {condicion} AND posicion > ?"
+        " ORDER BY posicion LIMIT 1",
+        (test_id, desde),
+    ).fetchone()
+    return fila[0] if fila else None
+
+
+def ultimo_test_cerrado(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM tests WHERE estado = 'cerrado' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+
+
+def texto_resultado(test: sqlite3.Row) -> str:
+    """Resumen del test cerrado: resultado, contadores y tiempo."""
+    etiquetas = {
+        "apto": "🏅 APTO",
+        "suspenso": "❌ SUSPENSO",
+        "incompleto": "⏸ Incompleto",
+    }
+    etiqueta = etiquetas.get(test["resultado"], "Sin clasificar")
+    minutos, segundos = divmod(test["tiempo_s"] or 0, 60)
+    return (
+        f"📋 Test #{test['id']} · <b>{etiqueta}</b>\n"
+        f"✔️ {test['aciertos']} aciertos · ❌ {test['fallos']} fallos · "
+        f"⏸ {test['sin_responder']} sin responder\n"
+        f"⏱ {minutos} min {segundos} s"
+    )
+
+
+def texto_repaso(fila: sqlite3.Row, tipo: str) -> str:
+    """Pregunta en el repaso: mi respuesta, la correcta y la explicación."""
+    titulo = "❌ Fallada" if tipo == "falladas" else "⏸ Sin responder"
+    lineas = [
+        f"<b>{titulo} · Pregunta {fila['posicion']}</b>",
+        _esc(fila["enunciado"]),
+        "",
+        f"A) {_esc(fila['opcion_a'])}",
+        f"B) {_esc(fila['opcion_b'])}",
+        f"C) {_esc(fila['opcion_c'])}",
+        "",
+        f"🙋 Mi respuesta: {fila['elegida'].upper() if fila['elegida'] else '—'}",
+        f"✅ Correcta: {fila['correcta'].upper()}"
+        f" — {_esc(fila['opcion_' + fila['correcta']])}",
+    ]
+    if fila["explicacion"]:
+        lineas.append(f"\n📖 {_esc(fila['explicacion'])}")
+    if fila["imagen_url"]:
+        lineas.append(f"\n🖼 Imagen: {_esc(fila['imagen_url'])}")
+    return "\n".join(lineas)
+
+
+def teclado_repaso(
+    test_id: int, fila: sqlite3.Row, tipo: str, siguiente: int | None
+) -> InlineKeyboardMarkup:
+    """Siguiente del mismo tipo, marcar desfasada o volver al resumen."""
+    cod = "f" if tipo == "falladas" else "s"
+    if siguiente is not None:
+        primero = InlineKeyboardButton(
+            "➡️ Siguiente", callback_data=f"p:{test_id}:{cod}:{siguiente}"
+        )
+    else:
+        primero = InlineKeyboardButton(
+            "⬅️ Resumen", callback_data=f"p:{test_id}:menu"
+        )
+    return InlineKeyboardMarkup(
+        [
+            [primero],
+            [
+                InlineKeyboardButton(
+                    "⛔ Desfasada", callback_data=f"p:{test_id}:d:{fila['pregunta_id']}"
+                )
+            ],
+        ]
+    )
+
+
+def teclado_resultado(test: sqlite3.Row) -> InlineKeyboardMarkup | None:
+    """Botones del resumen: revisar fallos y, aparte, las sin responder."""
+    filas = []
+    for tipo, etiqueta, contador, cod in (
+        ("falladas", "🔁 Revisar fallos", test["fallos"], "f"),
+        ("sin responder", "⏸ Sin responder", test["sin_responder"], "s"),
+    ):
+        if contador:
+            # Posición 0 = la primera de ese tipo (la elige el handler).
+            filas.append(
+                [
+                    InlineKeyboardButton(
+                        f"{etiqueta} ({contador})",
+                        callback_data=f"p:{test['id']}:{cod}:0",
+                    )
+                ]
+            )
+    return InlineKeyboardMarkup(filas) if filas else None
 
 

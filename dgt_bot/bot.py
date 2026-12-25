@@ -51,15 +51,22 @@ from .examen import (
     pausar_test,
     posiciones_pendientes,
     posiciones_saltadas,
+    posiciones_tipo,
     pregunta_de_posicion,
     reanudar_test,
     responder,
     restante_s,
     siguiente_sin_responder,
+    siguiente_tipo,
+    teclado_repaso,
+    teclado_resultado,
     teclado_saltadas,
     teclado_test,
     test_abierto,
+    texto_repaso,
+    texto_resultado,
     texto_test,
+    ultimo_test_cerrado,
 )
 from .seleccion import marcar_desfasada
 from .seed import importar_semilla_b
@@ -129,6 +136,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/test — empezar un test de 30 preguntas en 30 minutos\n"
         "/pausar · /reanudar — parar y seguir el reloj del test\n"
         "/terminar — cerrar el test antes de tiempo\n"
+        "/repaso — resultado y repaso del último test cerrado\n"
         "/desfasar &lt;id&gt; — marcar una pregunta como desfasada\n"
         "/activar &lt;id&gt; — reactivar una pregunta\n\n"
         "Dentro del test: responde con A/B/C, salta con ⏭ y vuelve a las "
@@ -244,6 +252,44 @@ async def cmd_test(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await enviar_pregunta_test(context, chat_id, ajustes, test_id, 1)
 
 
+async def _enviar_html(
+    bot,
+    chat_id: int,
+    ajustes: Ajustes,
+    texto: str,
+    markup,
+    imagen_url: str | None,
+    etiqueta: str,
+):
+    """Manda la foto con el texto de pie si hay imagen local; si no, solo texto.
+
+    Devuelve el mensaje enviado, o None si Telegram no acepta nada.
+    """
+    ruta = ruta_imagen(ajustes, imagen_url)
+    try:
+        if ruta is not None:
+            try:
+                return await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=InputFile(str(ruta)),
+                    caption=texto,
+                    reply_markup=markup,
+                    parse_mode="HTML",
+                )
+            except TelegramError:
+                # Sin foto no se puede publicar la pregunta: se intenta como texto.
+                log.warning("Foto no enviada en %s, se intenta texto", etiqueta)
+        return await bot.send_message(
+            chat_id, texto, reply_markup=markup, parse_mode="HTML"
+        )
+    except TelegramError as exc:
+        log.exception("Error al enviar %s", etiqueta)
+        await bot.send_message(
+            chat_id, f"⚠️ No se pudo enviar la pregunta ({exc})."
+        )
+        return None
+
+
 async def enviar_pregunta_test(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, ajustes: Ajustes,
     test_id: int, posicion: int,
@@ -260,33 +306,16 @@ async def enviar_pregunta_test(
             p for p in posiciones_saltadas(conn, test_id) if p != posicion
         ]
     markup = teclado_test(test_id, posicion, len(saltadas))
-    texto = texto_test(fila, total)
-    ruta = ruta_imagen(ajustes, fila["imagen_url"])
-    try:
-        if ruta is not None:
-            try:
-                mensaje = await context.bot.send_photo(
-                    chat_id=chat_id,
-                    photo=InputFile(str(ruta)),
-                    caption=texto,
-                    reply_markup=markup,
-                    parse_mode="HTML",
-                )
-            except TelegramError:
-                # Sin foto no se puede publicar la pregunta: se intenta como texto.
-                log.warning("Foto no enviada en test %s, se intenta texto", test_id)
-                mensaje = await context.bot.send_message(
-                    chat_id, texto, reply_markup=markup, parse_mode="HTML"
-                )
-        else:
-            mensaje = await context.bot.send_message(
-                chat_id, texto, reply_markup=markup, parse_mode="HTML"
-            )
-    except TelegramError as exc:
-        log.exception("Error al enviar la pregunta %s del test %s", posicion, test_id)
-        await context.bot.send_message(
-            chat_id, f"⚠️ No se pudo enviar la pregunta ({exc})."
-        )
+    mensaje = await _enviar_html(
+        context.bot,
+        chat_id,
+        ajustes,
+        texto_test(fila, total),
+        markup,
+        fila["imagen_url"],
+        f"test {test_id}, pregunta {posicion}",
+    )
+    if mensaje is None:
         return
     with conexion(ajustes.db_path) as conn:
         conn.execute(
@@ -296,14 +325,12 @@ async def enviar_pregunta_test(
 
 
 async def enviar_cierre(bot, chat_id: int, test) -> None:
-    """Resumen al cerrar el test (el resultado completo llega después)."""
-    minutos, segundos = divmod(test["tiempo_s"] or 0, 60)
+    """Resultado al cerrar el test, con el botón para repasar."""
     await bot.send_message(
         chat_id,
-        f"✅ Test #{test['id']} terminado.\n"
-        f"✔️ {test['aciertos']} aciertos · ❌ {test['fallos']} fallos · "
-        f"⏸ {test['sin_responder']} sin responder\n"
-        f"⏱ {minutos} min {segundos} s",
+        texto_resultado(test),
+        parse_mode="HTML",
+        reply_markup=teclado_resultado(test),
     )
 
 
@@ -373,11 +400,155 @@ async def cmd_terminar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     with conexion(ajustes.db_path) as conn:
         abierto = test_abierto(conn)
         if abierto is not None:
-            cerrado = cerrar_test(conn, abierto["id"])
+            # Si el tiempo ya se agotó, manda el cierre por tiempo: eso no es
+            # un "/terminar" incompleto sino un vencimiento normal.
+            cerrado = comprobar_vencido(conn, abierto) or cerrar_test(
+                conn, abierto["id"], terminado_manualmente=True
+            )
     if cerrado is not None:
         await enviar_cierre(context.bot, update.effective_chat.id, cerrado)
         return
     await context.bot.send_message(update.effective_chat.id, mensaje)
+
+
+async def cmd_repaso(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Muestra el resultado del último test cerrado y sus botones de repaso."""
+    ajustes: Ajustes = context.application.bot_data["ajustes"]
+    with conexion(ajustes.db_path) as conn:
+        test = ultimo_test_cerrado(conn)
+        if test is None:
+            mensaje = "Aún no hay ningún test cerrado."
+            markup = None
+        else:
+            mensaje = texto_resultado(test)
+            markup = teclado_resultado(test)
+            if markup is None:
+                mensaje += "\n\n🎉 Nada que repasar: todo acertado."
+            else:
+                mensaje += "\n\nElige lo que quieres repasar."
+    await context.bot.send_message(
+        update.effective_chat.id,
+        mensaje,
+        parse_mode="HTML",
+        reply_markup=markup,
+    )
+
+
+async def enviar_repaso(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    ajustes: Ajustes,
+    fila,
+    tipo: str,
+    siguiente: int | None,
+) -> None:
+    """Manda una pregunta del repaso: mi respuesta, la correcta y la explicación."""
+    await _enviar_html(
+        context.bot,
+        chat_id,
+        ajustes,
+        texto_repaso(fila, tipo),
+        teclado_repaso(fila["test_id"], fila, tipo, siguiente),
+        fila["imagen_url"],
+        f"repaso del test {fila['test_id']}, pregunta {fila['posicion']}",
+    )
+
+
+def _planificar_repaso(conn, test_id: int, partes: list[str]) -> tuple:
+    """Decide qué hace una pulsación del repaso, solo con BD (sin awaits).
+
+    Solo se repasa un test cerrado. Devuelve ("menu", test)
+    | ("pregunta", fila, tipo, siguiente) | ("desfasada", pregunta_id)
+    | ("alerta", texto) | ("nada",).
+    """
+    test = obtener_test(conn, test_id)
+    if test is None:
+        return ("alerta", "Ese test no existe.")
+    if test["estado"] != "cerrado":
+        return ("alerta", "Ese test no está cerrado.")
+    if len(partes) < 3:
+        return ("nada",)
+    accion = partes[2]
+
+    if accion == "menu":
+        return ("menu", test)
+
+    if accion in ("f", "s") and len(partes) == 4 and partes[3].isdigit():
+        tipo = "falladas" if accion == "f" else "sin responder"
+        posicion = int(partes[3])
+        if posicion == 0:  # la primera de ese tipo (la pide el resumen)
+            posiciones = posiciones_tipo(conn, test_id, tipo)
+            if not posiciones:
+                return ("alerta", f"No hay preguntas {tipo} en ese test.")
+            posicion = posiciones[0]
+        fila = pregunta_de_posicion(conn, test_id, posicion)
+        if fila is None:
+            return ("alerta", "Esa pregunta no existe.")
+        if tipo == "falladas" and fila["acierto"] != 0:
+            return ("alerta", "Esa pregunta no está fallada.")
+        if tipo == "sin responder" and fila["elegida"] is not None:
+            return ("alerta", "Esa pregunta estaba respondida.")
+        return ("pregunta", fila, tipo, siguiente_tipo(conn, test_id, tipo, posicion))
+
+    if accion == "d" and len(partes) == 4 and partes[3].isdigit():
+        return ("desfasada", int(partes[3]))
+
+    return ("nada",)
+
+
+async def on_callback_repaso(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Botones del repaso: resumen, fallos uno a uno, sin responder y desfasar."""
+    ajustes: Ajustes = context.application.bot_data["ajustes"]
+    chat_id = update.effective_chat.id
+    if chat_id != ajustes.chat_id:
+        log.warning("Callback ignorado de chat no autorizado: %s", chat_id)
+        return
+    query = update.callback_query
+    partes = (query.data or "").split(":")
+    if not partes or partes[0] != "p" or len(partes) < 3:
+        await query.answer()
+        return
+    try:
+        test_id = int(partes[1])
+    except ValueError:
+        await query.answer()
+        return
+
+    with conexion(ajustes.db_path) as conn:
+        plan = _planificar_repaso(conn, test_id, partes)
+
+    tipo_plan = plan[0]
+    if tipo_plan == "nada":
+        await query.answer()
+        return
+    if tipo_plan == "alerta":
+        await query.answer(plan[1], show_alert=True)
+        return
+    if tipo_plan == "desfasada":
+        pid = plan[1]
+        with conexion(ajustes.db_path) as conn:
+            ok = marcar_desfasada(conn, pid)
+        await query.answer(
+            f"Pregunta #{pid} desfasada." if ok else f"Pregunta #{pid} ya estaba desfasada."
+        )
+        await _editar_markup(query, None)
+        return
+
+    # Resumen o siguiente pregunta: se quitan los botones del mensaje anterior.
+    await query.answer()
+    await _editar_markup(query, None)
+    if tipo_plan == "menu":
+        await context.bot.send_message(
+            chat_id,
+            texto_resultado(plan[1]),
+            parse_mode="HTML",
+            reply_markup=teclado_resultado(plan[1]),
+        )
+        return
+    _, fila, tipo, siguiente = plan
+    await enviar_repaso(context, chat_id, ajustes, fila, tipo, siguiente)
 
 
 async def _editar_markup(query, markup) -> None:
@@ -610,13 +781,15 @@ def crear_aplicacion(ajustes: Ajustes) -> Application:
     solo = SoloMiChat(ajustes.chat_id)
     app.add_handler(CommandHandler("start", cmd_start, filters=solo))
     app.add_handler(CommandHandler("test", cmd_test, filters=solo))
+    app.add_handler(CommandHandler("repaso", cmd_repaso, filters=solo))
     app.add_handler(CommandHandler("pausar", cmd_pausar, filters=solo))
     app.add_handler(CommandHandler("reanudar", cmd_reanudar, filters=solo))
     app.add_handler(CommandHandler("terminar", cmd_terminar, filters=solo))
     app.add_handler(CommandHandler("desfasar", cmd_desfasar, filters=solo))
     app.add_handler(CommandHandler("activar", cmd_activar, filters=solo))
-    # Los callbacks "t:..." son los del test en curso.
+    # Los callbacks "t:..." son los del test en curso y "p:..." del repaso.
     app.add_handler(CallbackQueryHandler(on_callback_examen, pattern=r"^t:"))
+    app.add_handler(CallbackQueryHandler(on_callback_repaso, pattern=r"^p:"))
     return app
 
 
