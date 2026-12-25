@@ -72,7 +72,7 @@ from .examen import (
 from .horario import hoy
 from .seleccion import marcar_desfasada
 from .seed import importar_semilla_b
-from .sheets import volcar_estadisticas
+from .sheets import volcar_hojas
 
 log = logging.getLogger(__name__)
 ZONA_MADRID = ZoneInfo("Europe/Madrid")
@@ -357,6 +357,7 @@ async def job_reloj(context: ContextTypes.DEFAULT_TYPE) -> None:
     if accion[0] == "cerrado":
         log.info("Test #%s cerrado por tiempo", accion[1]["id"])
         await enviar_cierre(context.bot, ajustes.chat_id, accion[1])
+        programar_vuelco(context, f"cierre_{accion[1]['id']}")
         return
     _, test_id, minutos = accion
     log.info("Aviso de %s min para el test #%s", minutos, test_id)
@@ -410,6 +411,7 @@ async def cmd_terminar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             )
     if cerrado is not None:
         await enviar_cierre(context.bot, update.effective_chat.id, cerrado)
+        programar_vuelco(context, f"cierre_{cerrado['id']}")
         return
     await context.bot.send_message(update.effective_chat.id, mensaje)
 
@@ -614,6 +616,7 @@ async def on_callback_examen(
         siguiente, cerrado = plan[1], plan[2]
         if cerrado is not None:
             await enviar_cierre(context.bot, chat_id, cerrado)
+            programar_vuelco(context, f"cierre_{cerrado['id']}")
         elif siguiente is not None:
             await enviar_pregunta_test(
                 context, chat_id, ajustes, test_id, siguiente
@@ -713,14 +716,18 @@ async def job_sync_imagenes(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def _volcar_con_reintento(context: ContextTypes.DEFAULT_TYPE, intento: int = 0) -> None:
     ajustes: Ajustes = context.application.bot_data["ajustes"]
     try:
-        n = await asyncio.to_thread(
-            volcar_estadisticas,
+        conteo = await asyncio.to_thread(
+            volcar_hojas,
             db_path=ajustes.db_path,
             credencial=ajustes.credencial_google,
             spreadsheet_id=ajustes.spreadsheet_id,
             hoja=ajustes.hoja_sheets,
         )
-        log.info("Vuelco a Sheets (intento %d): %d filas", intento, n)
+        if conteo:
+            resumen = ", ".join(
+                f"{titulo}: {n}" for titulo, n in sorted(conteo.items())
+            )
+            log.info("Vuelco a Sheets (intento %d): %s", intento, resumen)
     except Exception:
         log.exception("Fallo el vuelco a Google Sheets (intento %d); SQLite manda", intento)
         if intento < len(RETRIES_SHEETS):
@@ -730,6 +737,22 @@ async def _volcar_con_reintento(context: ContextTypes.DEFAULT_TYPE, intento: int
                 when=espera,
                 name=f"sheets_retry_{intento + 1}",
             )
+
+
+def programar_vuelco(origen, motivo: str) -> None:
+    """Vuelca a Sheets en segundo plano; nunca bloquea el chat.
+
+    `origen` es la Application o el Context (ambos con `job_queue` y
+    `bot_data`). Si Sheets no está configurado no se programa nada.
+    """
+    ajustes: Ajustes = origen.bot_data["ajustes"]
+    if not (ajustes.credencial_google and ajustes.spreadsheet_id):
+        return
+    origen.job_queue.run_once(
+        lambda ctx: _volcar_con_reintento(ctx, 0),
+        when=0,
+        name=f"sheets_{motivo}",
+    )
 
 
 async def job_sheets(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -761,6 +784,7 @@ async def post_init(application: Application) -> None:
             "⏰ Se acabó el tiempo mientras el bot estaba fuera.",
         )
         await enviar_cierre(application.bot, ajustes.chat_id, accion[1])
+        programar_vuelco(application, f"cierre_{accion[1]['id']}")
 
     # Toda la programación vive dentro del bot: sin cron ni systemd.
     application.job_queue.run_daily(

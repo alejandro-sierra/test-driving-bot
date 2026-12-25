@@ -23,7 +23,7 @@ from .db import (
 )
 from .scraper import RobotsError, ejecutar_descarga
 from .seed import cargar_semilla, importar_semilla_antigua, importar_semilla_b
-from .sheets import volcar_estadisticas
+from .sheets import volcar_hojas
 
 
 def main(argv=None) -> int:
@@ -52,7 +52,7 @@ def main(argv=None) -> int:
         p.add_argument("ids", nargs="+", type=int)
 
     sub.add_parser("informe", help="Resumen de la base de datos")
-    sub.add_parser("volcar-sheets", help="Vuelca manualmente la vista estadisticas")
+    sub.add_parser("volcar-sheets", help="Vuelca manualmente las hojas estadisticas y tests")
     sub.add_parser("bot", help="Arranca el bot por long polling")
 
     args = parser.parse_args(argv)
@@ -138,13 +138,17 @@ def main(argv=None) -> int:
     if args.comando == "volcar-sheets":
         import os
 
-        n = volcar_estadisticas(
+        conteo = volcar_hojas(
             db_path=DB_PATH,
             credencial=os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE"),
             spreadsheet_id=os.getenv("GOOGLE_SPREADSHEET_ID"),
             hoja=os.getenv("GOOGLE_SHEET_NAME", "estadisticas"),
         )
-        print(f"Filas volcadas: {n}")
+        if not conteo:
+            print("Google Sheets no configurado; no se volcó nada.")
+        else:
+            for titulo, n in conteo.items():
+                print(f"{titulo}: {n} filas")
         return 0
 
     if args.comando == "bot":
