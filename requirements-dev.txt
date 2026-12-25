@@ -1,0 +1,4 @@
+# Dependencias de desarrollo (fuera de la imagen Docker)
+-r requirements.txt
+pytest>=8,<9
+pyflakes>=3,<4
