@@ -135,4 +135,8 @@ credencial o sin `GOOGLE_SPREADSHEET_ID`, el vuelco se omite.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
+
+# Cobertura del paquete (ahora en torno al 93 %)
+.venv/bin/python -m coverage run -m pytest -q
+.venv/bin/python -m coverage report
 ```

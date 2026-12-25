@@ -1,0 +1,6 @@
+# Cobertura solo del paquete (los tests se ejecutan, no se miden).
+[run]
+source = dgt_bot
+
+[report]
+show_missing = True
