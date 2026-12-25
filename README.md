@@ -59,17 +59,14 @@ El bot las detecta cada 5 minutos y las activa (`activa = 1`); a partir de enton
 envía la foto **junto a la pregunta**. Además muestra siempre el nombre/URL de la
 imagen debajo del enunciado.
 
-### Semilla opcional de `rachabo/dgt_tests` (391 de 2013-2018)
+### Semilla
+
+La semilla principal (`semilla/data_B.json`) se importa sola al arrancar el bot
+o con:
 
 ```bash
-docker compose exec bot python -m dgt_bot importar-antiguas
-docker compose exec bot python -m dgt_bot desactivar-antiguas   # activa = 0
-docker compose exec bot python -m dgt_bot activar-antiguas      # activa = 1
+docker compose exec bot python -m dgt_bot importar-semilla
 ```
-
-Se importa sin ejecutar PHP (se lee el literal JSON de `$preguntas`) y con
-deduplicación por enunciado + opciones normalizados, incluso si la imagen se
-referencia de otra forma. Marcadas con `fecha_publicacion = '2013-2018'`.
 
 ## Uso del bot
 

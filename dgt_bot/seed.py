@@ -1,56 +1,12 @@
-"""Importadores de semillas (sin ejecutar PHP).
-
-Principal: data/data_B.json de donmerendolo/anki-carnet-conducir.
-Opcional: JSON incrustado en $preguntas de scraperMysql.php (rachabo/dgt_tests),
-leído como literal de cadena PHP sin evaluar código.
-"""
-
-import json
-import re
-from pathlib import Path
-from urllib.parse import urlparse
+"""Importador de la semilla principal data_B.json (sin ejecutar PHP)."""
 
 from .config import (
     ACTIVA,
     DESCARTES_LOG,
-    FECHA_SEMILLA_ANTIGUA,
-    FUENTE_SEMILLA_ANTIGUA,
     IMAGEN_PENDIENTE,
     SEED_B_URL,
 )
-from .db import cargar_hashes_sin_imagen, insertar_pregunta
-
-_ASIGNACION = re.compile(r"\$preguntas\s*=\s*'")
-
-
-def extraer_json_de_php(texto: str) -> list:
-    """Extrae y decodifica el JSON de $preguntas='...' sin evaluar PHP."""
-    match = _ASIGNACION.search(texto)
-    if not match:
-        raise ValueError("No se encontró la asignación $preguntas = '...'")
-
-    i = match.end()
-    while i < len(texto):
-        if texto[i] == "\\":
-            i += 2  # únicos escapes relevantes en una cadena '...' de PHP
-            continue
-        if texto[i] == "'":
-            break
-        i += 1
-    else:
-        raise ValueError("Cadena $preguntas sin comilla de cierre")
-
-    if not texto[i + 1 :].lstrip().startswith(";"):
-        raise ValueError("La asignación de $preguntas no termina en ';'")
-    return json.loads(texto[match.end() : i])
-
-
-def cargar_semilla(*, php: Path | None = None, json_path: Path | None = None) -> list:
-    if json_path is not None:
-        return json.loads(json_path.read_text(encoding="utf-8"))
-    if php is not None:
-        return extraer_json_de_php(php.read_text(encoding="utf-8"))
-    raise ValueError("Indica --php o --json")
+from .db import insertar_pregunta
 
 
 def _registrar_descartes(lineas: list[str]) -> None:
@@ -133,81 +89,6 @@ def importar_semilla_b(registros: list, conn) -> dict:
         if fila["explicacion"]:
             stats["con_explicacion"] += 1
         resultado = insertar_pregunta(conn, **fila)
-        stats["insertadas" if resultado == "insertada" else "duplicadas"] += 1
-    _registrar_descartes(descartes)
-    return stats
-
-
-def validar_registro(reg: dict) -> tuple[dict | None, str | None]:
-    """Valida el formato antiguo de rachabo/dgt_tests (semilla opcional)."""
-    if not isinstance(reg, dict):
-        return None, "registro no es un objeto"
-    enunciado = (reg.get("texto") or "").strip()
-    if not enunciado:
-        return None, "enunciado vacío"
-    respuestas = reg.get("respuestas")
-    if not isinstance(respuestas, list) or len(respuestas) != 3:
-        return None, f"número de opciones inválido: {len(respuestas) if isinstance(respuestas, list) else 'N/A'}"
-
-    opciones, correctas = {}, []
-    for idx, item in enumerate(respuestas):
-        if not isinstance(item, dict):
-            return None, f"opción {idx} no es un objeto"
-        texto_op = (item.get("respuesta") or "").strip()
-        if not texto_op:
-            return None, f"opción {idx} vacía"
-        opciones["abc"[idx]] = texto_op
-        if item.get("correcta") is True:
-            correctas.append("abc"[idx])
-        elif item.get("correcta") is not False:
-            return None, f"opción {idx} sin flag correcta booleano"
-    if len(correctas) != 1:
-        return None, f"se esperaban 1 respuesta correcta, hay {len(correctas)}"
-
-    imagen = (reg.get("imagen") or "").strip() or None
-    if imagen is not None:
-        parsed = urlparse(imagen)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return None, f"URL de imagen inválida: {imagen!r}"
-
-    return {
-        "enunciado": enunciado,
-        "opcion_a": opciones["a"],
-        "opcion_b": opciones["b"],
-        "opcion_c": opciones["c"],
-        "correcta": correctas[0],
-        "explicacion": None,
-        "imagen_url": imagen,  # solo se guarda la URL; nunca se descarga
-        "fuente_url": FUENTE_SEMILLA_ANTIGUA,
-        "fecha_publicacion": FECHA_SEMILLA_ANTIGUA,
-        "activa": ACTIVA,
-    }, None
-
-
-def importar_semilla_antigua(registros: list, conn, *, activa: int = ACTIVA) -> dict:
-    stats = {
-        "leidas": len(registros),
-        "validas": 0,
-        "insertadas": 0,
-        "duplicadas": 0,
-        "descartadas": 0,
-        "con_imagen": 0,
-    }
-    descartes = []
-    hashes_sin_imagen = cargar_hashes_sin_imagen(conn)
-    for idx, reg in enumerate(registros, 1):
-        fila, motivo = validar_registro(reg)
-        if fila is None:
-            stats["descartadas"] += 1
-            descartes.append(f"[rachabo #{idx}] {motivo}: {str(reg)[:200]}")
-            continue
-        fila["activa"] = activa
-        stats["validas"] += 1
-        if fila["imagen_url"]:
-            stats["con_imagen"] += 1
-        resultado = insertar_pregunta(
-            conn, dedup_sin_imagen=True, hashes_sin_imagen=hashes_sin_imagen, **fila
-        )
         stats["insertadas" if resultado == "insertada" else "duplicadas"] += 1
     _registrar_descartes(descartes)
     return stats

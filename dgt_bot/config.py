@@ -15,14 +15,6 @@ SEED_B_URL = (
     "https://raw.githubusercontent.com/donmerendolo/anki-carnet-conducir/"
     "master/data/data_B.json"
 )
-SEED_RACHABO_URL = (
-    "https://raw.githubusercontent.com/rachabo/dgt_tests/master/scraperMysql.php"
-)
-
-# Semilla opcional de rachabo/dgt_tests: marcada como antigua 2013-2018.
-FECHA_SEMILLA_ANTIGUA = "2013-2018"
-FUENTE_SEMILLA_ANTIGUA = SEED_RACHABO_URL
-
 # Valores de preguntas.activa:
 ACTIVA = 1          # lista para preguntar
 DESFASADA = 0       # marcada como desfasada desde el bot o por CLI

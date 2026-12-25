@@ -85,20 +85,6 @@ def inicializar(db_path=DB_PATH) -> list[str]:
     return aplicadas
 
 
-def cargar_hashes_sin_imagen(conn: sqlite3.Connection) -> set[str]:
-    """Precalcula hashes (enunciado+opciones, sin imagen) de las preguntas existentes."""
-    return {
-        calcular_hash(
-            fila["enunciado"],
-            {"a": fila["opcion_a"], "b": fila["opcion_b"], "c": fila["opcion_c"]},
-            None,
-        )
-        for fila in conn.execute(
-            "SELECT enunciado, opcion_a, opcion_b, opcion_c FROM preguntas"
-        )
-    }
-
-
 def insertar_pregunta(
     conn: sqlite3.Connection,
     *,
@@ -113,27 +99,12 @@ def insertar_pregunta(
     fecha_publicacion: str | None = None,
     activa: int = ACTIVA,
     descargada_en: str | None = None,
-    dedup_sin_imagen: bool = False,
-    hashes_sin_imagen: set[str] | None = None,
 ) -> str:
     """Inserta si no existe; devuelve 'insertada' o 'duplicada'."""
     opciones = {"a": opcion_a, "b": opcion_b, "c": opcion_c}
     hash_val = calcular_hash(enunciado, opciones, imagen_url)
     if conn.execute("SELECT 1 FROM preguntas WHERE hash = ?", (hash_val,)).fetchone():
         return "duplicada"
-
-    hash_sin_img = None
-    if dedup_sin_imagen:
-        # Semilla opcional con formato de imagen distinto: no duplicar
-        # preguntas ya presentes aunque la imagen se refiera de otra forma.
-        hash_sin_img = calcular_hash(enunciado, opciones, None)
-        existentes = (
-            hashes_sin_imagen
-            if hashes_sin_imagen is not None
-            else cargar_hashes_sin_imagen(conn)
-        )
-        if hash_sin_img in existentes:
-            return "duplicada"
 
     conn.execute(
         """
@@ -157,8 +128,6 @@ def insertar_pregunta(
             descargada_en or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
         ),
     )
-    if hash_sin_img is not None and hashes_sin_imagen is not None:
-        hashes_sin_imagen.add(hash_sin_img)
     return "insertada"
 
 

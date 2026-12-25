@@ -1,38 +1,17 @@
 import json
-from pathlib import Path
 
 import pytest
 
 from dgt_bot.config import (
     ACTIVA,
-    FECHA_SEMILLA_ANTIGUA,
-    FUENTE_SEMILLA_ANTIGUA,
     IMAGEN_PENDIENTE,
     SEED_B_PATH,
 )
 from dgt_bot.db import conexion, inicializar, sincronizar_imagenes
 from dgt_bot.seed import (
-    extraer_json_de_php,
-    importar_semilla_antigua,
     importar_semilla_b,
-    validar_registro,
     validar_registro_b,
 )
-
-PHP_MIN = """<?php
-$servername = "localhost"; // no debe ejecutarse
-$preguntas='[
-  {"imagen": "http:\\/\\/revista.dgt.es\\/Galerias\\/test\\/N-244\\/Test244-P1.jpg",
-   "texto": "¿Cuál es la velocidad mínima en autovía?",
-   "respuestas": [
-     {"respuesta": "40 km\\/h", "correcta": false},
-     {"respuesta": "60 km\\/h", "correcta": true},
-     {"respuesta": "80 km\\/h", "correcta": false}
-   ]}
-]';
-echo "esto no se ejecuta";
-?>
-"""
 
 REG_B = {
     "img": "6288.jpg",
@@ -43,12 +22,6 @@ REG_B = {
     "explanation": "Solo por emergencia o avería.",
     "correct": "0 0 1",
 }
-
-
-def test_extrae_json_sin_ejecutar_php():
-    datos = extraer_json_de_php(PHP_MIN)
-    assert len(datos) == 1
-    assert datos[0]["texto"] == "¿Cuál es la velocidad mínima en autovía?"
 
 
 def test_semilla_principal_archivo():
@@ -104,31 +77,3 @@ def test_importa_principal_y_sincroniza_imagenes(tmp_path):
         (images / "6288.jpg").write_bytes(b"fake")
         assert sincronizar_imagenes(conn, images) == 2
         assert conn.execute("SELECT activa FROM preguntas").fetchone()[0] == ACTIVA
-
-
-def test_semilla_opcional_rachabo_marca_antigua_y_no_duplica(tmp_path):
-    db = tmp_path / "test.db"
-    inicializar(db)
-    reg = extraer_json_de_php(PHP_MIN)
-    with conexion(db) as conn:
-        assert importar_semilla_b([REG_B], conn)["insertadas"] == 1
-        igual_que_principal = {
-            "texto": REG_B["question"],
-            "imagen": "http://revista.dgt.es/Galerias/test/N-244/Otra.jpg",
-            "respuestas": [
-                {"respuesta": REG_B["a."], "correcta": False},
-                {"respuesta": REG_B["b."], "correcta": False},
-                {"respuesta": REG_B["c."], "correcta": True},
-            ],
-        }
-        stats = importar_semilla_antigua([reg[0], igual_que_principal], conn)
-    assert stats["insertadas"] == 1
-    assert stats["duplicadas"] == 1
-    with conexion(db) as conn:
-        fila = conn.execute(
-            "SELECT fecha_publicacion, fuente_url, explicacion FROM preguntas "
-            "WHERE imagen_url LIKE 'http%'"
-        ).fetchone()
-        assert (fila["fecha_publicacion"], fila["fuente_url"], fila["explicacion"]) == (
-            FECHA_SEMILLA_ANTIGUA, FUENTE_SEMILLA_ANTIGUA, None
-        )

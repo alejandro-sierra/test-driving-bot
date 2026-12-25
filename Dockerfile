@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=bot:bot schema.sql ./
 COPY --chown=bot:bot dgt_bot ./dgt_bot
-COPY --chown=bot:bot semilla/data_B.json semilla/preguntas_2013_2018.json ./semilla/
+COPY --chown=bot:bot semilla/data_B.json ./semilla/
 
 RUN mkdir -p /data && chown bot:bot /data
 
