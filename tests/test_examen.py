@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from dgt_bot.bot import _planificar_examen
+from dgt_bot.comandos_examen import _planificar_examen
 from dgt_bot.db import conexion, inicializar, insertar_pregunta
 from dgt_bot.examen import (
     DURACION_S,

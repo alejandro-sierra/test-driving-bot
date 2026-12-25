@@ -1,6 +1,6 @@
 """Resultado del test (APTO/SUSPENSO/incompleto) y repaso de fallos."""
 
-from dgt_bot.bot import _planificar_repaso
+from dgt_bot.comandos_repaso import _planificar_repaso
 from dgt_bot.db import conexion, inicializar, insertar_pregunta
 from dgt_bot.examen import (
     MAX_ERRORES,

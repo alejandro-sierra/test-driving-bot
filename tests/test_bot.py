@@ -1,9 +1,7 @@
-from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
-from dgt_bot.bot import SoloMiChat, es_imagen_local, ruta_imagen
+from dgt_bot.ajustes import SoloMiChat
+from dgt_bot.envio import es_imagen_local, ruta_imagen
 from dgt_bot.db import conexion, inicializar, insertar_pregunta
 from dgt_bot.sheets import leer_estadisticas
 

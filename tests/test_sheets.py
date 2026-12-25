@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from dgt_bot.bot import programar_vuelco
+from dgt_bot.tareas import programar_vuelco
 from dgt_bot.db import conexion, inicializar, insertar_pregunta
 from dgt_bot.sheets import leer_estadisticas, leer_tests, volcar_hojas
 
