@@ -132,21 +132,22 @@ def insertar_pregunta(
 
 
 def fijar_activa(conn: sqlite3.Connection, *, ids=None, fecha_publicacion=None, activa: int) -> int:
-    clausulas, params = [], []
+    clausulas, donde = [], []
     if ids is not None:
         if not ids:
             return 0
         marcas = ",".join("?" for _ in ids)
         clausulas.append(f"id IN ({marcas})")
-        params.extend(ids)
+        donde.extend(ids)
     if fecha_publicacion is not None:
         clausulas.append("fecha_publicacion = ?")
-        params.append(fecha_publicacion)
+        donde.append(fecha_publicacion)
     if not clausulas:
         raise ValueError("Indica ids o fecha_publicacion")
-    params.append(int(activa))
+    # El primer ? es SET activa = ?; los demás van al WHERE, en ese orden.
     cur = conn.execute(
-        f"UPDATE preguntas SET activa = ? WHERE {' AND '.join(clausulas)}", params
+        f"UPDATE preguntas SET activa = ? WHERE {' AND '.join(clausulas)}",
+        [int(activa), *donde],
     )
     return cur.rowcount
 

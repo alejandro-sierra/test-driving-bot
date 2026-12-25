@@ -1,8 +1,10 @@
 from types import SimpleNamespace
 
+import pytest
+
 from dgt_bot.ajustes import SoloMiChat
 from dgt_bot.envio import es_imagen_local, ruta_imagen
-from dgt_bot.db import conexion, inicializar, insertar_pregunta
+from dgt_bot.db import conexion, fijar_activa, inicializar, insertar_pregunta
 from dgt_bot.sheets import leer_estadisticas
 
 CHAT = 123456
@@ -27,6 +29,29 @@ def test_ruta_imagen(tmp_path):
     (tmp_path / "6288.jpg").write_bytes(b"fake")
     assert ruta_imagen(ajustes, "6288.jpg") == tmp_path / "6288.jpg"
     assert ruta_imagen(ajustes, "https://ejemplo.org/x.jpg") is None
+
+
+def test_fijar_activa_por_ids(tmp_path):
+    db = tmp_path / "t.db"
+    inicializar(db)
+    with conexion(db) as conn:
+        for i in range(3):
+            insertar_pregunta(
+                conn,
+                enunciado=f"P{i}",
+                opcion_a="A", opcion_b="B", opcion_c="C",
+                correcta="b", fuente_url="https://example.org", activa=1,
+            )
+        # Regresión: los parámetros iban en orden equivocado y no cambiaba nada.
+        assert fijar_activa(conn, ids=[2], activa=0) == 1
+        assert fijar_activa(conn, ids=[], activa=0) == 0
+        with pytest.raises(ValueError, match="ids o fecha_publicacion"):
+            fijar_activa(conn, activa=1)
+        estados = {
+            fila["id"]: fila["activa"]
+            for fila in conn.execute("SELECT id, activa FROM preguntas")
+        }
+    assert estados == {1: 1, 2: 0, 3: 1}
 
 
 def test_vista_estadisticas_incluye_explicacion_no_pero_activas(tmp_path):
