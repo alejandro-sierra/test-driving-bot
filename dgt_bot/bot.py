@@ -40,6 +40,7 @@ from .db import (
     inicializar,
     sincronizar_imagenes,
 )
+from .estadisticas import texto_stats
 from .examen import (
     LIMITE_PREGUNTAS,
     cerrar_test,
@@ -68,6 +69,7 @@ from .examen import (
     texto_test,
     ultimo_test_cerrado,
 )
+from .horario import hoy
 from .seleccion import marcar_desfasada
 from .seed import importar_semilla_b
 from .sheets import volcar_estadisticas
@@ -137,6 +139,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/pausar · /reanudar — parar y seguir el reloj del test\n"
         "/terminar — cerrar el test antes de tiempo\n"
         "/repaso — resultado y repaso del último test cerrado\n"
+        "/stats — estadísticas, progreso de hoy y últimos tests\n"
         "/desfasar &lt;id&gt; — marcar una pregunta como desfasada\n"
         "/activar &lt;id&gt; — reactivar una pregunta\n\n"
         "Dentro del test: responde con A/B/C, salta con ⏭ y vuelve a las "
@@ -431,6 +434,16 @@ async def cmd_repaso(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         mensaje,
         parse_mode="HTML",
         reply_markup=markup,
+    )
+
+
+async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Totales, progreso de hoy, últimos tests y preguntas más falladas."""
+    ajustes: Ajustes = context.application.bot_data["ajustes"]
+    with conexion(ajustes.db_path) as conn:
+        texto = texto_stats(conn, hoy())
+    await context.bot.send_message(
+        update.effective_chat.id, texto, parse_mode="HTML"
     )
 
 
@@ -782,6 +795,7 @@ def crear_aplicacion(ajustes: Ajustes) -> Application:
     app.add_handler(CommandHandler("start", cmd_start, filters=solo))
     app.add_handler(CommandHandler("test", cmd_test, filters=solo))
     app.add_handler(CommandHandler("repaso", cmd_repaso, filters=solo))
+    app.add_handler(CommandHandler("stats", cmd_stats, filters=solo))
     app.add_handler(CommandHandler("pausar", cmd_pausar, filters=solo))
     app.add_handler(CommandHandler("reanudar", cmd_reanudar, filters=solo))
     app.add_handler(CommandHandler("terminar", cmd_terminar, filters=solo))
