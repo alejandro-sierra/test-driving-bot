@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 from .config import (
@@ -21,7 +20,6 @@ from .db import (
     resumen,
     sincronizar_imagenes,
 )
-from .scraper import RobotsError, ejecutar_descarga
 from .seed import cargar_semilla, importar_semilla_antigua, importar_semilla_b
 from .sheets import volcar_hojas
 
@@ -41,8 +39,6 @@ def main(argv=None) -> int:
     p_anti.add_argument("--activa", type=int, choices=(0, 1), default=ACTIVA)
 
     sub.add_parser("sync-imagenes", help="Activa preguntas cuyo fichero de imagen ya está en /data/images")
-    p_desc = sub.add_parser("descargar", help="Fase 1 (pendiente mientras revista.dgt.es devuelva 503)")
-    p_desc.add_argument("--max-paginas", type=int, default=None)
 
     p_des = sub.add_parser("desactivar-antiguas", help="Marca como desfasadas las 2013-2018")
     p_act = sub.add_parser("activar-antiguas", help="Reactiva las 2013-2018 (si tienen imagen, queda pendiente)")
@@ -89,15 +85,6 @@ def main(argv=None) -> int:
         with conexion() as conn:
             n = sincronizar_imagenes(conn)
         print(f"{n} preguntas activadas al encontrar su imagen")
-        return 0
-
-    if args.comando == "descargar":
-        try:
-            informe = ejecutar_descarga(max_paginas=args.max_paginas)
-        except RobotsError as exc:
-            print(f"DETENIDO: {exc}", file=sys.stderr)
-            return 2
-        print(informe.resumen())
         return 0
 
     if args.comando in ("desactivar-antiguas", "activar-antiguas"):
